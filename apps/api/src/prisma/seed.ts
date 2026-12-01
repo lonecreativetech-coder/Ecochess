@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
+  AnnouncementType,
   BadgeCriteriaType,
+  ConsentType,
+  EventType,
   JoinCodeType,
   LessonTrack,
   PrismaClient,
@@ -57,9 +60,12 @@ async function main(): Promise<void> {
     // 2. Users (one per role)
     const facilitator = await prisma.user.upsert({
       where: { phone: '+2348000000002' },
-      update: {},
+      update: { firstName: 'Ada', lastName: 'Okafor', username: 'AdaFacilitator' },
       create: {
-        name: 'Ada Facilitator',
+        name: 'Ada Okafor',
+        firstName: 'Ada',
+        lastName: 'Okafor',
+        username: 'AdaFacilitator',
         phone: '+2348000000002',
         role: Role.FACILITATOR,
       },
@@ -73,23 +79,75 @@ async function main(): Promise<void> {
       create: { cohortId: cohortA.id, userId: facilitator.id },
     });
 
-    await prisma.user.upsert({
+    const student = await prisma.user.upsert({
       where: { phone: '+2348000000001' },
-      update: {},
+      update: {
+        firstName: 'Tolu',
+        lastName: 'Adeyemi',
+        username: 'SwiftBeaver1',
+      },
       create: {
-        name: 'Tolu Student',
+        name: 'Tolu Adeyemi',
+        firstName: 'Tolu',
+        lastName: 'Adeyemi',
+        username: 'SwiftBeaver1',
         phone: '+2348000000001',
-        ageBand: '10_13',
+        ageBand: '12_14',
+        avatarId: 'beaver_1',
         role: Role.STUDENT,
         cohortId: cohortA.id,
       },
     });
 
-    const adminUsers: Array<{ name: string; phone: string; role: Role }> = [
-      { name: 'Program Admin', phone: '+2348000000003', role: Role.PROGRAM_ADMIN },
-      { name: 'Ops Admin', phone: '+2348000000004', role: Role.OPERATIONS_ADMIN },
-      { name: 'Content Admin', phone: '+2348000000005', role: Role.CONTENT_ADMIN },
-      { name: 'Tech Admin', phone: '+2348000000006', role: Role.TECHNICAL_ADMIN },
+    const existingConsent = await prisma.consentRecord.findFirst({
+      where: { userId: student.id, consentType: ConsentType.DATA_PROCESSING },
+    });
+    if (!existingConsent) {
+      await prisma.consentRecord.create({
+        data: {
+          userId: student.id,
+          consentType: ConsentType.DATA_PROCESSING,
+          noticeVersion: '1.0',
+          ageBand: '12_14',
+        },
+      });
+    }
+
+    const adminUsers: Array<{
+      name: string;
+      firstName: string;
+      lastName: string;
+      phone: string;
+      role: Role;
+    }> = [
+      {
+        name: 'Program Admin',
+        firstName: 'Program',
+        lastName: 'Admin',
+        phone: '+2348000000003',
+        role: Role.PROGRAM_ADMIN,
+      },
+      {
+        name: 'Ops Admin',
+        firstName: 'Ops',
+        lastName: 'Admin',
+        phone: '+2348000000004',
+        role: Role.OPERATIONS_ADMIN,
+      },
+      {
+        name: 'Content Admin',
+        firstName: 'Content',
+        lastName: 'Admin',
+        phone: '+2348000000005',
+        role: Role.CONTENT_ADMIN,
+      },
+      {
+        name: 'Tech Admin',
+        firstName: 'Tech',
+        lastName: 'Admin',
+        phone: '+2348000000006',
+        role: Role.TECHNICAL_ADMIN,
+      },
     ];
     for (const u of adminUsers) {
       await prisma.user.upsert({
@@ -140,7 +198,10 @@ async function main(): Promise<void> {
         xpValue: 50,
         contentPayload: {
           cards: [
-            { type: 'text', body: 'A pin traps a piece in front of a more valuable one.' },
+            {
+              type: 'text',
+              body: 'A pin traps a piece in front of a more valuable one.',
+            },
           ],
         },
       },
@@ -152,7 +213,10 @@ async function main(): Promise<void> {
         xpValue: 50,
         contentPayload: {
           cards: [
-            { type: 'text', body: 'Plastic sachets can be collected and upcycled into chess pieces.' },
+            {
+              type: 'text',
+              body: 'Plastic sachets can be collected and upcycled into chess pieces.',
+            },
           ],
         },
       },
@@ -164,7 +228,10 @@ async function main(): Promise<void> {
         xpValue: 50,
         contentPayload: {
           cards: [
-            { type: 'text', body: 'Keep clean sachets separate from organic waste.' },
+            {
+              type: 'text',
+              body: 'Keep clean sachets separate from organic waste.',
+            },
           ],
         },
       },
@@ -177,7 +244,7 @@ async function main(): Promise<void> {
       });
     }
 
-    // 5. Puzzles
+    // 5. Puzzles (first marked as daily)
     const puzzles = [
       {
         id: '00000000-0000-0000-0000-000000000301',
@@ -185,8 +252,10 @@ async function main(): Promise<void> {
         difficultyTier: 1,
         boardPosition: '4k3/8/8/8/8/5N2/8/4K2R w - - 0 1',
         solution: ['Nf3-g5', 'Ng5-f7'],
-        hintText: 'Look for a square where your knight attacks two targets at once.',
+        hintText:
+          'Look for a square where your knight attacks two targets at once.',
         xpValue: 25,
+        isDaily: true,
       },
       {
         id: '00000000-0000-0000-0000-000000000302',
@@ -196,17 +265,55 @@ async function main(): Promise<void> {
         solution: ['Ra1-a8#'],
         hintText: 'The black king has no escape squares on the back rank.',
         xpValue: 35,
+        isDaily: false,
       },
     ];
     for (const p of puzzles) {
       await prisma.puzzle.upsert({
         where: { id: p.id },
-        update: {},
+        update: { isDaily: p.isDaily },
         create: p,
       });
     }
 
-    // 6. MVP Badges
+    // 6. Upcoming Event (relative to now)
+    await prisma.event.upsert({
+      where: { id: '00000000-0000-0000-0000-000000000401' },
+      update: {},
+      create: {
+        id: '00000000-0000-0000-0000-000000000401',
+        title: 'Inter-School EcoChess Meetup',
+        description: 'Friendly rapid games and sachet collection drive.',
+        type: EventType.TOURNAMENT,
+        date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        venue: 'Festard Schools Main Hall',
+        maxCapacity: 50,
+        requiresCode: true,
+        eventCode: 'FEST-EVT1',
+        gpReward: 15,
+        epReward: 15,
+        targetAll: true,
+        createdById: facilitator.id,
+      },
+    });
+
+    // 7. Announcements (relative to now)
+    await prisma.announcement.upsert({
+      where: { id: '00000000-0000-0000-0000-000000000501' },
+      update: {},
+      create: {
+        id: '00000000-0000-0000-0000-000000000501',
+        title: 'Welcome to EcoChess!',
+        excerpt: 'Complete your first puzzle and log sachets to earn EP & GP.',
+        body: 'Welcome to EcoChess! Every lesson and puzzle earns Eco Points (EP) for your Beaver Journey, and every approved EcoScan log earns Green Points (GP) plus an EP bonus.',
+        type: AnnouncementType.URGENT,
+        isPinned: true,
+        publishAt: new Date(Date.now() - 60 * 60 * 1000),
+        createdById: facilitator.id,
+      },
+    });
+
+    // 8. MVP Badges
     const badges = [
       {
         slug: 'first_lesson',
@@ -235,7 +342,7 @@ async function main(): Promise<void> {
       {
         slug: 'rank_sapling',
         name: 'Sapling',
-        description: 'Reached Sapling rank (500 XP)',
+        description: 'Reached Sapling rank (500 EP)',
         iconRef: 'badges/sapling.png',
         criteriaType: BadgeCriteriaType.RANK_REACHED,
         criteriaValue: 2,
@@ -243,7 +350,7 @@ async function main(): Promise<void> {
       {
         slug: 'rank_dam_builder',
         name: 'Dam Builder',
-        description: 'Reached Dam Builder rank (1,500 XP)',
+        description: 'Reached Dam Builder rank (1,500 EP)',
         iconRef: 'badges/dam_builder.png',
         criteriaType: BadgeCriteriaType.RANK_REACHED,
         criteriaValue: 3,
@@ -251,7 +358,7 @@ async function main(): Promise<void> {
       {
         slug: 'rank_ocean_guardian',
         name: 'Ocean Guardian',
-        description: 'Reached Ocean Guardian rank (13,000 XP)',
+        description: 'Reached Ocean Guardian rank (13,000 EP)',
         iconRef: 'badges/ocean_guardian.png',
         criteriaType: BadgeCriteriaType.RANK_REACHED,
         criteriaValue: 6,
@@ -265,11 +372,14 @@ async function main(): Promise<void> {
       });
     }
 
-    // 7. Default AppConfig
-    const configs: Array<{ key: string; value: object | number }> = [
+    // 9. Default AppConfig
+    const configs: Array<{ key: string; value: object | number | string }> = [
       { key: 'streak_freeze_cost', value: 50 },
       { key: 'streak_freeze_max', value: 2 },
-      { key: 'ecoscan_xp_per_log', value: 20 },
+      { key: 'ecoscan_gp_per_log', value: 20 },
+      { key: 'ecoscan_ep_bonus', value: 10 },
+      { key: 'min_active_students_school_board', value: 5 },
+      { key: 'privacy_notice_version', value: '1.0' },
       {
         key: 'ecoscan_conversion_rate',
         value: { sachetsPerBag: 50, sachetsPerPiece: 500 },
@@ -284,7 +394,7 @@ async function main(): Promise<void> {
     }
 
     console.log(
-      `Seeded: ${school.name}, ${cohortA.name}, ${cohortB.name}, 6 users, 4 lessons, 2 puzzles, 6 badges.`,
+      `Seeded: ${school.name}, ${cohortA.name}, ${cohortB.name}, 6 users, 4 lessons, 2 puzzles, 1 event, 1 announcement, 6 badges.`,
     );
   } finally {
     await prisma.$disconnect();

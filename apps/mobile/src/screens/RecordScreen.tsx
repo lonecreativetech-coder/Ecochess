@@ -1,31 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Image,
+  Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest, ApiClientError } from '../api/client';
-import { colors } from '../theme';
+import { useAuth } from '../auth/AuthContext';
+import { PillButton } from '../components/PillButton';
+import { ScreenContainer } from '../components/ScreenContainer';
+import { StatusChip } from '../components/StatusChip';
+import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface WasteLogItem {
   id: string;
   bagCount: number;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   reviewNote: string | null;
+  gpAwarded: number;
+  epAwarded: number;
   createdAt: string;
 }
 
 export function RecordScreen() {
+  const { config } = useAuth();
   const [bagCount, setBagCount] = useState(1);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [logs, setLogs] = useState<WasteLogItem[]>([]);
+  const [resubmitTarget, setResubmitTarget] = useState<WasteLogItem | null>(
+    null,
+  );
+  const [resubmitBags, setResubmitBags] = useState(1);
+  const [resubmitPhotoUri, setResubmitPhotoUri] = useState<string | null>(null);
+  const [submittedBanner, setSubmittedBanner] = useState(false);
 
   const loadMyLogs = useCallback(async () => {
     try {
@@ -45,7 +57,7 @@ export function RecordScreen() {
     if (!perm.granted) {
       Alert.alert(
         'Permission needed',
-        'Allow photo access to attach a picture of your collected bags.',
+        'Allow photo access to attach a picture of your collected sachets.',
       );
       return;
     }
@@ -57,6 +69,18 @@ export function RecordScreen() {
 
     if (!result.canceled && result.assets[0]) {
       setPhotoUri(result.assets[0].uri);
+    }
+  };
+
+  const pickResubmitPhoto = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+    });
+    if (!result.canceled && result.assets[0]) {
+      setResubmitPhotoUri(result.assets[0].uri);
     }
   };
 
@@ -82,12 +106,9 @@ export function RecordScreen() {
         isFormData: true,
       });
 
-      Alert.alert(
-        'Submitted!',
-        'Your entry is now pending facilitator review.',
-      );
       setPhotoUri(null);
       setBagCount(1);
+      setSubmittedBanner(true);
       await loadMyLogs();
     } catch (err) {
       const msg =
@@ -98,118 +119,272 @@ export function RecordScreen() {
     }
   };
 
+  const handleResubmit = async () => {
+    if (!resubmitTarget) return;
+    setSubmitting(true);
+    try {
+      const form = new FormData();
+      form.append('bagCount', String(resubmitBags));
+      if (resubmitPhotoUri) {
+        form.append('photo', {
+          uri: resubmitPhotoUri,
+          name: 'ecoscan-resubmit.jpg',
+          type: 'image/jpeg',
+        } as unknown as Blob);
+      }
+      await apiRequest(`/waste-logs/${resubmitTarget.id}/resubmit`, {
+        method: 'PATCH',
+        body: form,
+        isFormData: true,
+      });
+      setResubmitTarget(null);
+      setResubmitPhotoUri(null);
+      await loadMyLogs();
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'Resubmission failed.';
+      Alert.alert('Error', msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const gpReward = config?.ecoscanGpPerLog ?? 20;
+  const epBonus = config?.ecoscanEpBonus ?? 10;
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Log Sachets (EcoScan)</Text>
+    <ScreenContainer>
+      <Text style={styles.title}>Record (EcoScan)</Text>
 
-      <Pressable style={styles.photoBox} onPress={pickPhoto}>
-        {photoUri ? (
-          <Image source={{ uri: photoUri }} style={styles.preview} />
-        ) : (
-          <Text style={styles.photoPlaceholder}>
-            Tap to select or upload a photo
+      {submittedBanner && (
+        <View style={styles.confirmBanner}>
+          <StatusChip label="Pending Review" tone="pending" />
+          <Text style={styles.confirmText}>
+            Sachet batch submitted! Your facilitator will review it soon.
           </Text>
-        )}
-      </Pressable>
-
-      <Text style={styles.label}>Bags of sachets collected</Text>
-      <View style={styles.stepperRow}>
-        <View style={styles.countBox}>
-          <Text style={styles.countText}>{bagCount}</Text>
         </View>
-        <Pressable
-          style={styles.stepBtn}
-          onPress={() => setBagCount((c) => Math.max(1, c - 1))}
-        >
-          <Text style={styles.stepBtnText}>−</Text>
-        </Pressable>
-        <Pressable
-          style={[styles.stepBtn, styles.stepBtnPlus]}
-          onPress={() => setBagCount((c) => c + 1)}
-        >
-          <Text style={[styles.stepBtnText, { color: '#fff' }]}>+</Text>
-        </Pressable>
-      </View>
+      )}
 
-      <View style={styles.infoBox}>
-        <Text style={styles.infoTitle}>Pending facilitator review</Text>
-        <Text style={styles.infoBody}>
-          Verified entries count toward your school total and Green Points.
+      <View style={styles.card}>
+        <Pressable style={styles.photoBox} onPress={pickPhoto}>
+          {photoUri ? (
+            <Image source={{ uri: photoUri }} style={styles.preview} />
+          ) : (
+            <Text style={styles.photoPlaceholder}>
+              Tap to capture or upload sachet photo
+            </Text>
+          )}
+        </Pressable>
+
+        <Text style={styles.helper}>
+          Photograph the sachets only — please keep faces out of the picture. Photos are visible only to facilitators and admins.
         </Text>
-      </View>
 
-      <Pressable
-        style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
-        onPress={handleSubmit}
-        disabled={submitting}
-      >
-        {submitting ? (
-          <ActivityIndicator color="#fff" />
-        ) : (
-          <Text style={styles.submitBtnText}>Submit for Review</Text>
-        )}
-      </Pressable>
+        <Text style={styles.label}>Sachet bags collected</Text>
+        <View style={styles.stepperRow}>
+          <Pressable
+            style={styles.stepBtn}
+            onPress={() => setBagCount((c) => Math.max(1, c - 1))}
+          >
+            <Text style={styles.stepBtnText}>−</Text>
+          </Pressable>
+          <View style={styles.countBox}>
+            <Text style={styles.countText}>{bagCount}</Text>
+          </View>
+          <Pressable
+            style={[styles.stepBtn, styles.stepBtnPlus]}
+            onPress={() => setBagCount((c) => c + 1)}
+          >
+            <Text style={[styles.stepBtnText, { color: colors.white }]}>+</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.rewardBox}>
+          <Text style={styles.rewardText}>
+            On approval: +{gpReward} Green Points (GP) + {epBonus} Eco Points (EP) bonus
+          </Text>
+        </View>
+
+        <PillButton
+          label="Submit for Review"
+          onPress={handleSubmit}
+          loading={submitting}
+        />
+      </View>
 
       {logs.length > 0 && (
         <View style={styles.historySection}>
           <Text style={styles.historyTitle}>My Submissions</Text>
           {logs.map((item) => (
             <View key={item.id} style={styles.historyCard}>
-              <View>
-                <Text style={styles.historyBags}>{item.bagCount} bags</Text>
-                <Text style={styles.historyDate}>
-                  {new Date(item.createdAt).toLocaleDateString()}
-                </Text>
+              <View style={styles.historyTop}>
+                <View>
+                  <Text style={styles.historyBags}>{item.bagCount} bags</Text>
+                  <Text style={styles.historyDate}>
+                    {new Date(item.createdAt).toLocaleDateString()}
+                  </Text>
+                </View>
+                <StatusChip
+                  label={
+                    item.status === 'APPROVED'
+                      ? `Approved · +${item.gpAwarded} GP / +${item.epAwarded} EP`
+                      : item.status === 'REJECTED'
+                        ? 'Rejected'
+                        : 'Pending'
+                  }
+                  tone={
+                    item.status === 'APPROVED'
+                      ? 'success'
+                      : item.status === 'REJECTED'
+                        ? 'error'
+                        : 'pending'
+                  }
+                />
               </View>
-              <View
-                style={[
-                  styles.statusBadge,
-                  item.status === 'APPROVED' && {
-                    backgroundColor: colors.primaryLight,
-                  },
-                  item.status === 'REJECTED' && {
-                    backgroundColor: colors.dangerLight,
-                  },
-                ]}
-              >
-                <Text style={styles.statusText}>{item.status}</Text>
-              </View>
+              {item.status === 'REJECTED' && (
+                <View style={styles.rejectBox}>
+                  {item.reviewNote && (
+                    <Text style={styles.rejectReason}>
+                      Reason: {item.reviewNote}
+                    </Text>
+                  )}
+                  <PillButton
+                    label="Edit & Resubmit"
+                    variant="secondary"
+                    onPress={() => {
+                      setResubmitBags(item.bagCount);
+                      setResubmitPhotoUri(null);
+                      setResubmitTarget(item);
+                    }}
+                  />
+                </View>
+              )}
             </View>
           ))}
         </View>
       )}
-    </ScrollView>
+
+      <Modal
+        visible={resubmitTarget !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setResubmitTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Edit &amp; Resubmit</Text>
+            <Pressable style={styles.photoBox} onPress={pickResubmitPhoto}>
+              {resubmitPhotoUri ? (
+                <Image source={{ uri: resubmitPhotoUri }} style={styles.preview} />
+              ) : (
+                <Text style={styles.photoPlaceholder}>
+                  Tap to replace photo (optional)
+                </Text>
+              )}
+            </Pressable>
+            <View style={styles.stepperRow}>
+              <Pressable
+                style={styles.stepBtn}
+                onPress={() => setResubmitBags((c) => Math.max(1, c - 1))}
+              >
+                <Text style={styles.stepBtnText}>−</Text>
+              </Pressable>
+              <View style={styles.countBox}>
+                <Text style={styles.countText}>{resubmitBags} bags</Text>
+              </View>
+              <Pressable
+                style={[styles.stepBtn, styles.stepBtnPlus]}
+                onPress={() => setResubmitBags((c) => c + 1)}
+              >
+                <Text style={[styles.stepBtnText, { color: colors.white }]}>
+                  +
+                </Text>
+              </Pressable>
+            </View>
+            <PillButton
+              label="Resubmit"
+              loading={submitting}
+              onPress={handleResubmit}
+            />
+            <PillButton
+              label="Cancel"
+              variant="ghost"
+              onPress={() => setResubmitTarget(null)}
+            />
+          </View>
+        </View>
+      </Modal>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
-  content: { padding: 16, gap: 14 },
-  title: { fontSize: 22, fontWeight: '800', color: colors.primary },
+  title: {
+    ...typeScale.screenTitle,
+    color: colors.deepGreen,
+  },
+  confirmBanner: {
+    backgroundColor: colors.pendingLight,
+    borderRadius: radii.card,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  confirmText: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.charcoal,
+  },
+  card: {
+    backgroundColor: colors.white,
+    borderRadius: radii.cardLg,
+    padding: spacing.lg,
+    gap: spacing.md,
+    ...shadows.card,
+  },
   photoBox: {
-    height: 180,
-    borderRadius: 16,
+    height: 170,
+    borderRadius: radii.card,
     borderWidth: 1.5,
     borderStyle: 'dashed',
     borderColor: colors.border,
-    backgroundColor: colors.card,
+    backgroundColor: colors.offWhite,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   preview: { width: '100%', height: '100%' },
-  photoPlaceholder: { color: colors.textMuted, fontSize: 15, fontWeight: '600' },
-  label: { fontSize: 15, fontWeight: '700', color: colors.text },
-  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  photoPlaceholder: {
+    fontFamily: fonts.button,
+    fontSize: 14,
+    color: colors.midGrey,
+  },
+  helper: {
+    ...typeScale.caption,
+  },
+  label: {
+    fontFamily: fonts.button,
+    fontSize: 14,
+    color: colors.charcoal,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
   countBox: {
     flex: 1,
-    backgroundColor: colors.card,
-    borderRadius: 12,
+    backgroundColor: colors.offWhite,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: 14,
+    padding: spacing.md,
+    alignItems: 'center',
   },
-  countText: { fontSize: 18, fontWeight: '700', color: colors.text },
+  countText: {
+    fontFamily: fonts.celebration,
+    fontSize: 22,
+    color: colors.charcoal,
+  },
   stepBtn: {
     width: 48,
     height: 48,
@@ -218,43 +393,66 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepBtnPlus: { backgroundColor: colors.primaryButton },
-  stepBtnText: { fontSize: 22, fontWeight: '700', color: colors.text },
-  infoBox: {
-    backgroundColor: colors.primaryTint,
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.primaryLight,
+  stepBtnPlus: { backgroundColor: colors.forestGreen },
+  stepBtnText: {
+    fontFamily: fonts.heading,
+    fontSize: 22,
+    color: colors.charcoal,
   },
-  infoTitle: { fontSize: 14, fontWeight: '700', color: colors.primary },
-  infoBody: { fontSize: 13, color: colors.textMuted, marginTop: 2 },
-  submitBtn: {
-    backgroundColor: colors.primaryButton,
-    paddingVertical: 16,
-    borderRadius: 14,
-    alignItems: 'center',
+  rewardBox: {
+    backgroundColor: colors.lightGreenTint,
+    borderRadius: radii.md,
+    padding: spacing.md,
   },
-  submitBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  historySection: { marginTop: 12, gap: 8 },
-  historyTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
+  rewardText: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.deepGreen,
+  },
+  historySection: { gap: spacing.sm },
+  historyTitle: {
+    ...typeScale.cardTitle,
+    color: colors.charcoal,
+  },
   historyCard: {
+    backgroundColor: colors.white,
+    borderRadius: radii.card,
+    padding: spacing.lg,
+    gap: spacing.sm,
+    ...shadows.card,
+  },
+  historyTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
+    gap: spacing.sm,
   },
-  historyBags: { fontSize: 15, fontWeight: '700', color: colors.text },
-  historyDate: { fontSize: 12, color: colors.textMuted },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    backgroundColor: colors.warningLight,
+  historyBags: {
+    fontFamily: fonts.button,
+    fontSize: 15,
+    color: colors.charcoal,
   },
-  statusText: { fontSize: 12, fontWeight: '700', color: colors.text },
+  historyDate: { ...typeScale.caption },
+  rejectBox: { gap: spacing.sm },
+  rejectReason: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: colors.error,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: radii.cardLg,
+    borderTopRightRadius: radii.cardLg,
+    padding: spacing.xl,
+    gap: spacing.md,
+  },
+  modalTitle: {
+    ...typeScale.screenTitle,
+    color: colors.deepGreen,
+  },
 });

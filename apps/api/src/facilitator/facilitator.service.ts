@@ -8,10 +8,13 @@ import {
 import { randomInt } from 'node:crypto';
 import {
   AuditAction,
+  EventRegistrationStatus,
+  GpTransactionType,
   JoinCodeType,
   Role,
   WasteLogStatus,
 } from '../generated/prisma/client.js';
+import { ProgressionService } from '../lessons/progression.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const DEFAULT_EXPIRES_DAYS = 30;
@@ -28,7 +31,10 @@ function generateJoinCodeString(): string {
 
 @Injectable()
 export class FacilitatorService {
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(ProgressionService) private readonly progression: ProgressionService,
+  ) {}
 
   private async assertCohortAccess(
     userId: string,
@@ -45,6 +51,202 @@ export class FacilitatorService {
         message: 'You are not assigned to this cohort.',
       });
     }
+  }
+
+  async getDashboard(userId: string, role: string) {
+    const cohorts =
+      role === Role.PROGRAM_ADMIN
+        ? await this.prisma.cohort.findMany({
+            where: { isActive: true },
+            include: { school: { select: { id: true, name: true } } },
+          })
+        : (
+            await this.prisma.cohortFacilitator.findMany({
+              where: { userId },
+              include: {
+                cohort: {
+                  include: { school: { select: { id: true, name: true } } },
+                },
+              },
+            })
+          ).map((a) => a.cohort);
+
+    const cohortIds = cohorts.map((c) => c.id);
+    const [studentCount, pendingWasteLogs, upcomingEvents] = await Promise.all([
+      cohortIds.length
+        ? this.prisma.user.count({
+            where: {
+              cohortId: { in: cohortIds },
+              role: Role.STUDENT,
+              deletedAt: null,
+            },
+          })
+        : 0,
+      cohortIds.length
+        ? this.prisma.wasteLogEntry.count({
+            where: {
+              cohortId: { in: cohortIds },
+              status: WasteLogStatus.PENDING,
+            },
+          })
+        : 0,
+      this.prisma.event.findMany({
+        where: { isActive: true, date: { gte: new Date() } },
+        orderBy: { date: 'asc' },
+        take: 5,
+        select: {
+          id: true,
+          title: true,
+          type: true,
+          date: true,
+          venue: true,
+          currentRegistrations: true,
+        },
+      }),
+    ]);
+
+    return {
+      cohorts,
+      studentCount,
+      pendingWasteLogs,
+      upcomingEvents,
+    };
+  }
+
+  async getCohortRoster(userId: string, role: string, cohortId: string) {
+    await this.assertCohortAccess(userId, role, cohortId);
+    return this.prisma.user.findMany({
+      where: { cohortId, role: Role.STUDENT, deletedAt: null },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        username: true,
+        avatarId: true,
+        ageBand: true,
+        lifetimeGreenPoints: true,
+        streakCount: true,
+        streakLastDate: true,
+      },
+      orderBy: [{ firstName: 'asc' }, { username: 'asc' }],
+    });
+  }
+
+  async getEventAttendees(eventId: string) {
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, title: true, date: true, venue: true },
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found.');
+    }
+
+    const registrations = await this.prisma.eventRegistration.findMany({
+      where: {
+        eventId,
+        status: {
+          in: [
+            EventRegistrationStatus.REGISTERED,
+            EventRegistrationStatus.ATTENDED,
+          ],
+        },
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            avatarId: true,
+            cohortId: true,
+          },
+        },
+      },
+      orderBy: { registeredAt: 'asc' },
+    });
+
+    return { event, attendees: registrations };
+  }
+
+  async markEventAttendance(
+    eventId: string,
+    rawRecords: unknown,
+  ) {
+    if (!Array.isArray(rawRecords) || rawRecords.length === 0) {
+      throw new BadRequestException(
+        'records must be a non-empty array of { userId, status }.',
+      );
+    }
+
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found.');
+    }
+
+    let updatedCount = 0;
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of rawRecords) {
+        if (typeof item !== 'object' || item === null) continue;
+        const rec = item as { userId?: unknown; status?: unknown };
+        if (typeof rec.userId !== 'string') continue;
+
+        const targetStatus =
+          rec.status === EventRegistrationStatus.REGISTERED
+            ? EventRegistrationStatus.REGISTERED
+            : EventRegistrationStatus.ATTENDED;
+
+        const existing = await tx.eventRegistration.findUnique({
+          where: { userId_eventId: { userId: rec.userId, eventId } },
+        });
+        if (!existing) continue;
+
+        if (existing.status !== targetStatus) {
+          await tx.eventRegistration.update({
+            where: { id: existing.id },
+            data: { status: targetStatus },
+          });
+          updatedCount += 1;
+
+          if (
+            targetStatus === EventRegistrationStatus.ATTENDED &&
+            (event.epReward > 0 || event.gpReward > 0)
+          ) {
+            await this.progression.awardPoints(
+              tx,
+              rec.userId,
+              event.epReward,
+              {
+                countForStreak: false,
+                gpDelta: event.gpReward,
+                gpType: GpTransactionType.EVENT_REWARD,
+                gpDescription: `Attended: ${event.title}`,
+                gpReferenceId: event.id,
+              },
+            );
+          }
+        }
+      }
+    });
+
+    return { eventId, updatedCount };
+  }
+
+  async previewLessons() {
+    return this.prisma.lesson.findMany({
+      where: { isActive: true },
+      orderBy: [{ track: 'asc' }, { order: 'asc' }],
+    });
+  }
+
+  async previewPuzzles() {
+    return this.prisma.puzzle.findMany({
+      where: { isActive: true },
+      orderBy: [{ difficultyTier: 'asc' }, { createdAt: 'asc' }],
+    });
   }
 
   async createJoinCode(
@@ -199,7 +401,8 @@ export class FacilitatorService {
         where: { cohortId, role: Role.STUDENT, deletedAt: null },
         select: {
           id: true,
-          name: true,
+          firstName: true,
+          username: true,
           lifetimeGreenPoints: true,
           streakCount: true,
           streakLastDate: true,
@@ -223,12 +426,12 @@ export class FacilitatorService {
     const activeStudents7d = students.filter(
       (s) => s.streakLastDate && s.streakLastDate >= sevenDaysAgo,
     ).length;
-    const totalXp = students.reduce(
+    const totalEp = students.reduce(
       (sum, s) => sum + s.lifetimeGreenPoints,
       0,
     );
-    const averageXp =
-      totalStudents > 0 ? Math.round(totalXp / totalStudents) : 0;
+    const averageEp =
+      totalStudents > 0 ? Math.round(totalEp / totalStudents) : 0;
     const averageStreak =
       totalStudents > 0
         ? Number(
@@ -244,7 +447,7 @@ export class FacilitatorService {
       totalStudents,
       activeStudents7d,
       lessonsCompleted,
-      averageXp,
+      averageEp,
       averageStreak,
       pendingWasteLogs,
       approvedWasteLogs: approvedWasteAgg._count.id,

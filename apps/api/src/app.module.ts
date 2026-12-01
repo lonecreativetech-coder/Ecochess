@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { AdminModule } from './admin/admin.module.js';
+import { AnnouncementsModule } from './announcements/announcements.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { BadgesModule } from './badges/badges.module.js';
+import { ConfigModule } from './config/config.module.js';
 import { EventsModule } from './events/events.module.js';
 import { FacilitatorModule } from './facilitator/facilitator.module.js';
 import { HealthController } from './health.controller.js';
@@ -17,6 +19,8 @@ import { WasteLogsModule } from './waste-logs/waste-logs.module.js';
   imports: [
     PrismaModule,
     AuthModule,
+    ConfigModule,
+    AnnouncementsModule,
     UsersModule,
     LessonsModule,
     StoreModule,

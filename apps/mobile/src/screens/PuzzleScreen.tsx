@@ -3,14 +3,17 @@ import {
   ActivityIndicator,
   Alert,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useRoute } from '@react-navigation/native';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { colors } from '../theme';
+import { PillButton } from '../components/PillButton';
+import { ScreenContainer } from '../components/ScreenContainer';
+import { EmptyState } from '../components/StateViews';
+import { colors, fonts, radii, spacing, typeScale } from '../theme';
 
 interface PuzzleSummary {
   id: string;
@@ -67,8 +70,77 @@ function squareName(r: number, c: number): string {
   return `${FILES[c]}${8 - r}`;
 }
 
+function isWhitePiece(p: string | null): boolean {
+  return p !== null && p === p.toUpperCase();
+}
+
+function getCandidateSquares(
+  board: Array<Array<string | null>>,
+  r: number,
+  c: number,
+): Set<string> {
+  const result = new Set<string>();
+  const piece = board[r]?.[c];
+  if (!piece) return result;
+  const kind = piece.toUpperCase();
+
+  const addIfOpenOrCapture = (nr: number, nc: number): boolean => {
+    if (nr < 0 || nr > 7 || nc < 0 || nc > 7) return false;
+    const target = board[nr][nc];
+    if (isWhitePiece(target)) return false;
+    result.add(`${nr},${nc}`);
+    return target === null;
+  };
+
+  const slide = (dirs: Array<[number, number]>) => {
+    for (const [dr, dc] of dirs) {
+      for (let step = 1; step < 8; step++) {
+        if (!addIfOpenOrCapture(r + dr * step, c + dc * step)) break;
+      }
+    }
+  };
+
+  if (kind === 'N') {
+    for (const [dr, dc] of [
+      [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+      [1, -2], [1, 2], [2, -1], [2, 1],
+    ]) {
+      addIfOpenOrCapture(r + dr, c + dc);
+    }
+  } else if (kind === 'R') {
+    slide([[-1, 0], [1, 0], [0, -1], [0, 1]]);
+  } else if (kind === 'B') {
+    slide([[-1, -1], [-1, 1], [1, -1], [1, 1]]);
+  } else if (kind === 'Q') {
+    slide([
+      [-1, 0], [1, 0], [0, -1], [0, 1],
+      [-1, -1], [-1, 1], [1, -1], [1, 1],
+    ]);
+  } else if (kind === 'K') {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr !== 0 || dc !== 0) addIfOpenOrCapture(r + dr, c + dc);
+      }
+    }
+  } else if (kind === 'P') {
+    if (r > 0 && !board[r - 1][c]) {
+      result.add(`${r - 1},${c}`);
+      if (r === 6 && !board[r - 2][c]) result.add(`${r - 2},${c}`);
+    }
+    for (const dc of [-1, 1]) {
+      const target = board[r - 1]?.[c + dc];
+      if (target && !isWhitePiece(target)) result.add(`${r - 1},${c + dc}`);
+    }
+  }
+
+  return result;
+}
+
 export function PuzzleScreen() {
+  const route = useRoute<any>();
+  const initialId: string | undefined = route.params?.puzzleId;
   const { refreshProfile } = useAuth();
+
   const [list, setList] = useState<PuzzleSummary[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [puzzle, setPuzzle] = useState<PuzzleDetail | null>(null);
@@ -77,7 +149,7 @@ export function PuzzleScreen() {
     null,
   );
   const [moves, setMoves] = useState<string[]>([]);
-  const [hint, setHint] = useState<string | null>(null);
+  const [showHint, setShowHint] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -85,13 +157,17 @@ export function PuzzleScreen() {
       try {
         const res = await apiRequest<PuzzleSummary[]>('/puzzles');
         setList(res.data);
+        if (initialId) {
+          const found = res.data.findIndex((p) => p.id === initialId);
+          if (found >= 0) setCurrentIdx(found);
+        }
       } catch {
         // ignore
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [initialId]);
 
   useEffect(() => {
     const item = list[currentIdx];
@@ -102,13 +178,17 @@ export function PuzzleScreen() {
       setBoard(parseFenBoard(res.data.boardPosition));
       setSelected(null);
       setMoves([]);
-      setHint(null);
+      setShowHint(false);
     })();
   }, [list, currentIdx]);
 
+  const legalDots = selected
+    ? getCandidateSquares(board, selected.r, selected.c)
+    : new Set<string>();
+
   const handleSquareTap = (r: number, c: number) => {
     if (!selected) {
-      if (board[r]?.[c]) {
+      if (isWhitePiece(board[r]?.[c])) {
         setSelected({ r, c });
       }
       return;
@@ -116,6 +196,11 @@ export function PuzzleScreen() {
 
     if (selected.r === r && selected.c === c) {
       setSelected(null);
+      return;
+    }
+
+    if (isWhitePiece(board[r]?.[c])) {
+      setSelected({ r, c });
       return;
     }
 
@@ -146,7 +231,7 @@ export function PuzzleScreen() {
 
   const handleCheck = async () => {
     if (!puzzle || moves.length === 0) {
-      Alert.alert('Make a move', 'Tap a piece, then tap where it should move.');
+      Alert.alert('Make a move', 'Tap a white piece, then tap its target square.');
       return;
     }
     try {
@@ -164,14 +249,14 @@ export function PuzzleScreen() {
         Alert.alert(
           'Solved!',
           res.data.xpAwarded > 0
-            ? `Great move! +${res.data.xpAwarded} XP`
+            ? `Great move! +${res.data.xpAwarded} EP`
             : 'Correct!',
         );
         if (currentIdx + 1 < list.length) {
           setCurrentIdx((i) => i + 1);
         }
       } else {
-        setHint(res.data.hintText ?? puzzle.hintText);
+        setShowHint(true);
         handleReset();
       }
     } catch (err) {
@@ -183,87 +268,148 @@ export function PuzzleScreen() {
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primaryButton} />
-      </View>
+      <ScreenContainer scroll={false} contentStyle={styles.center}>
+        <ActivityIndicator size="large" color={colors.forestGreen} />
+      </ScreenContainer>
     );
   }
 
   if (!puzzle) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.muted}>No puzzles available yet.</Text>
-      </View>
+      <ScreenContainer scroll={false} contentStyle={styles.center}>
+        <EmptyState
+          title="No puzzles yet"
+          message="Check back soon for new chess tactics puzzles!"
+        />
+      </ScreenContainer>
     );
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.progress}>
-        Puzzle {currentIdx + 1} of {list.length} · Tier {puzzle.difficultyTier}
-      </Text>
+    <ScreenContainer>
+      <View style={styles.headerRow}>
+        <Text style={styles.progress}>
+          Puzzle {currentIdx + 1} of {list.length} · +{puzzle.xpValue} EP
+        </Text>
+        <Pressable
+          onPress={() => setShowHint((v) => !v)}
+          style={styles.hintToggle}
+        >
+          <Text style={styles.hintToggleText}>
+            {showHint ? 'Hide Hint' : 'Show Hint'}
+          </Text>
+        </Pressable>
+      </View>
+
       <Text style={styles.title}>{puzzle.title}</Text>
 
-      <View style={styles.board}>
-        {board.map((row, r) => (
-          <View key={r} style={styles.boardRow}>
-            {row.map((piece, c) => {
-              const isDark = (r + c) % 2 === 1;
-              const isSelected = selected?.r === r && selected?.c === c;
-              return (
-                <Pressable
-                  key={c}
-                  onPress={() => handleSquareTap(r, c)}
-                  style={[
-                    styles.square,
-                    { backgroundColor: isDark ? '#84A98C' : '#F3F4F6' },
-                    isSelected && styles.squareSelected,
-                  ]}
-                >
-                  <Text style={styles.piece}>
-                    {piece ? (PIECE_UNICODE[piece] ?? piece) : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        ))}
+      <View style={styles.boardWrap}>
+        <View style={styles.board}>
+          {board.map((row, r) => (
+            <View key={r} style={styles.boardRow}>
+              {row.map((piece, c) => {
+                const isDark = (r + c) % 2 === 1;
+                const isSelected = selected?.r === r && selected?.c === c;
+                const isCandidate = legalDots.has(`${r},${c}`);
+                const isWhite = isWhitePiece(piece);
+                return (
+                  <Pressable
+                    key={c}
+                    onPress={() => handleSquareTap(r, c)}
+                    style={[
+                      styles.square,
+                      { backgroundColor: isDark ? colors.boardDark : colors.boardLight },
+                      isSelected && styles.squareSelected,
+                    ]}
+                  >
+                    {isCandidate && !piece && <View style={styles.legalDot} />}
+                    {piece && (
+                      <Text
+                        style={[
+                          styles.piece,
+                          { color: isWhite ? colors.white : colors.charcoal },
+                          isWhite && styles.whitePieceShadow,
+                        ]}
+                      >
+                        {PIECE_UNICODE[piece] ?? piece}
+                      </Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+        <View style={styles.fileRow}>
+          {FILES.map((f) => (
+            <Text key={f} style={styles.fileLabel}>
+              {f}
+            </Text>
+          ))}
+        </View>
       </View>
 
       <Text style={styles.instruction}>
-        Tap a piece, then tap where it should move
-        {moves.length > 0 ? `  ·  Moves: ${moves.join(', ')}` : ''}
+        {moves.length > 0
+          ? `Moves: ${moves.join(', ')}`
+          : 'Tap a White piece to see legal moves'}
       </Text>
 
-      {hint && (
+      {showHint && (
         <View style={styles.hintBox}>
-          <Text style={styles.hintText}>Hint: {hint}</Text>
+          <Text style={styles.hintText}>Hint: {puzzle.hintText}</Text>
         </View>
       )}
 
       <View style={styles.actions}>
-        <Pressable style={styles.resetBtn} onPress={handleReset}>
-          <Text style={styles.resetText}>Reset</Text>
-        </Pressable>
-        <Pressable style={styles.checkBtn} onPress={handleCheck}>
-          <Text style={styles.checkText}>Check Move</Text>
-        </Pressable>
+        <PillButton
+          label="↻ Reset Board"
+          variant="secondary"
+          onPress={handleReset}
+        />
+        <View style={{ flex: 1 }}>
+          <PillButton label="Check Move" onPress={handleCheck} />
+        </View>
       </View>
-    </ScrollView>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  muted: { color: colors.textMuted, fontSize: 15 },
-  container: { padding: 16, backgroundColor: colors.background, gap: 14 },
-  progress: { fontSize: 13, fontWeight: '700', color: colors.primaryButton },
-  title: { fontSize: 20, fontWeight: '800', color: colors.primary },
-  board: {
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  progress: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.forestGreen,
+  },
+  hintToggle: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+  },
+  hintToggleText: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.deepGreen,
+  },
+  title: {
+    ...typeScale.screenTitle,
+    color: colors.deepGreen,
+  },
+  boardWrap: {
     alignSelf: 'center',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  board: {
     borderWidth: 2,
-    borderColor: colors.primary,
-    borderRadius: 6,
+    borderColor: colors.deepGreen,
+    borderRadius: radii.sm,
     overflow: 'hidden',
   },
   boardRow: { flexDirection: 'row' },
@@ -275,39 +421,48 @@ const styles = StyleSheet.create({
   },
   squareSelected: {
     borderWidth: 2.5,
-    borderColor: colors.primary,
-    backgroundColor: '#BBF7D0',
+    borderColor: colors.deepGreen,
+    backgroundColor: colors.boardSelected,
+  },
+  legalDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.legalDot,
   },
   piece: { fontSize: 26 },
+  whitePieceShadow: {
+    textShadowColor: colors.deepGreen,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
+  fileRow: {
+    flexDirection: 'row',
+    width: 320,
+    justifyContent: 'space-around',
+  },
+  fileLabel: {
+    fontFamily: fonts.button,
+    fontSize: 11,
+    color: colors.midGrey,
+  },
   instruction: {
+    ...typeScale.caption,
     textAlign: 'center',
-    fontSize: 13,
-    color: colors.textMuted,
   },
   hintBox: {
-    backgroundColor: colors.primaryTint,
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.primaryLight,
+    backgroundColor: colors.lightGreenTint,
+    borderRadius: radii.md,
+    padding: spacing.md,
   },
-  hintText: { fontSize: 14, color: colors.primary, fontWeight: '600' },
-  actions: { flexDirection: 'row', gap: 12, marginTop: 4 },
-  resetBtn: {
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.card,
+  hintText: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.deepGreen,
   },
-  resetText: { fontWeight: '700', color: colors.text },
-  checkBtn: {
-    flex: 1,
-    backgroundColor: colors.primaryButton,
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
+  actions: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginTop: spacing.xs,
   },
-  checkText: { color: '#fff', fontWeight: '700', fontSize: 16 },
 });

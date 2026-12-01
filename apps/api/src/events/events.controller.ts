@@ -48,8 +48,9 @@ export class EventsController {
   async register(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
   ) {
-    return ok(await this.events.register(user.id, id));
+    return ok(await this.events.register(user.id, id, body ?? {}));
   }
 
   @Delete(':id/register')

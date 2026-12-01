@@ -30,7 +30,7 @@ export class UsersController {
   @Patch('me')
   async updateMe(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { name?: unknown; ageBand?: unknown },
+    @Body() body: Record<string, unknown>,
   ): Promise<Envelope<UserProfileResponse>> {
     return ok(await this.users.updateProfile(user.id, body ?? {}));
   }
@@ -38,13 +38,7 @@ export class UsersController {
   @Post('me/consent')
   async grantConsent(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      consentType?: unknown;
-      guardianName?: unknown;
-      guardianPhone?: unknown;
-      captureMethod?: unknown;
-    },
+    @Body() body: Record<string, unknown>,
   ) {
     return ok(await this.users.grantConsent(user.id, body ?? {}));
   }
@@ -60,6 +54,11 @@ export class UsersController {
     @Param('type') type: string,
   ) {
     return ok(await this.users.revokeConsent(user.id, type));
+  }
+
+  @Get('me/gp-history')
+  async gpHistory(@CurrentUser() user: AuthenticatedUser) {
+    return ok(await this.users.getGpHistory(user.id));
   }
 
   @Get('me/notification-preferences')

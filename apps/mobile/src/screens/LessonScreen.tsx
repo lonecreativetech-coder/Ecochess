@@ -2,15 +2,28 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
+import * as Haptics from 'expo-haptics';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { colors } from '../theme';
+import { BeaverAvatar } from '../components/BeaverAvatar';
+import { PillButton } from '../components/PillButton';
+import { ProgressBar } from '../components/ProgressBar';
+import { ScreenContainer } from '../components/ScreenContainer';
+import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface LessonCard {
   type: 'text' | 'multiple_choice';
@@ -23,21 +36,68 @@ interface LessonCard {
 interface LessonDetail {
   id: string;
   title: string;
+  track: 'CHESS_TACTICS' | 'ECO_LITERACY';
   xpValue: number;
   completed: boolean;
   contentPayload: { cards?: LessonCard[] };
 }
 
+function LessonVectorDiagram({ track }: { track: 'CHESS_TACTICS' | 'ECO_LITERACY' }) {
+  if (track === 'CHESS_TACTICS') {
+    return (
+      <Svg width="140" height="100" viewBox="0 0 140 100" style={{ alignSelf: 'center', marginBottom: 16 }}>
+        <Rect x="20" y="10" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="45" y="10" width="25" height="25" fill={colors.boardDark} />
+        <Rect x="70" y="10" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="95" y="10" width="25" height="25" fill={colors.boardDark} />
+        <Rect x="20" y="35" width="25" height="25" fill={colors.boardDark} />
+        <Rect x="45" y="35" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="70" y="35" width="25" height="25" fill={colors.boardDark} />
+        <Rect x="95" y="35" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="20" y="60" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="45" y="60" width="25" height="25" fill={colors.boardDark} />
+        <Rect x="70" y="60" width="25" height="25" fill={colors.boardLight} />
+        <Rect x="95" y="60" width="25" height="25" fill={colors.boardDark} />
+        <Line x1="57" y1="72" x2="32" y2="22" stroke={colors.forestGreen} strokeWidth="2.5" strokeDasharray="4,3" />
+        <Line x1="57" y1="72" x2="82" y2="22" stroke={colors.forestGreen} strokeWidth="2.5" strokeDasharray="4,3" />
+        <Circle cx="57" cy="72" r="8" fill={colors.forestGreen} />
+        <Circle cx="32" cy="22" r="7" fill={colors.charcoal} />
+        <Circle cx="82" cy="22" r="7" fill={colors.charcoal} />
+      </Svg>
+    );
+  }
+  return (
+    <Svg width="160" height="100" viewBox="0 0 160 100" style={{ alignSelf: 'center', marginBottom: 16 }}>
+      <Rect x="16" y="20" width="40" height="56" rx="6" fill="#CFE8F5" stroke={colors.deepGreen} strokeWidth="2" />
+      <Path d="M24 36 L38 48 L26 60" stroke={colors.deepGreen} strokeWidth="1.5" fill="none" />
+      <Path d="M68 48 L92 48 M86 42 L92 48 L86 54" stroke={colors.forestGreen} strokeWidth="3" fill="none" strokeLinecap="round" />
+      <Path d="M108 76 L136 76 L132 68 L112 68 Z M116 68 L118 42 L126 42 L128 68 Z" fill={colors.forestGreen} />
+      <Circle cx="122" cy="34" r="9" fill={colors.forestGreen} />
+    </Svg>
+  );
+}
+
 export function LessonScreen() {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
-  const { refreshProfile } = useAuth();
+  const { user, refreshProfile } = useAuth();
   const lessonId: string = route.params?.lessonId;
 
   const [lesson, setLesson] = useState<LessonDetail | null>(null);
   const [index, setIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
+  const [celebration, setCelebration] = useState<{
+    epAwarded: number;
+    streakCount: number;
+    rankedUp: boolean;
+    rankName: string;
+  } | null>(null);
+
+  const shakeX = useSharedValue(0);
+  const shakeStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: shakeX.value }],
+  }));
 
   useEffect(() => {
     (async () => {
@@ -53,9 +113,31 @@ export function LessonScreen() {
 
   if (!lesson) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primaryButton} />
-      </View>
+      <ScreenContainer scroll={false} contentStyle={styles.center}>
+        <ActivityIndicator size="large" color={colors.forestGreen} />
+      </ScreenContainer>
+    );
+  }
+
+  if (celebration) {
+    return (
+      <ScreenContainer scroll={false} contentStyle={styles.celebrationWrap}>
+        <BeaverAvatar avatarId={user?.avatarId} size={96} />
+        <Text style={styles.celebrationTitle}>
+          {celebration.rankedUp
+            ? `Rank Up: ${celebration.rankName}!`
+            : 'Lesson Complete!'}
+        </Text>
+        <Text style={styles.epCount}>+{celebration.epAwarded} EP</Text>
+        <Text style={styles.streakLine}>
+          Streak: 🔥 {celebration.streakCount} days
+        </Text>
+        <PillButton
+          label="Continue"
+          onPress={() => navigation.goBack()}
+          style={{ width: '100%' }}
+        />
+      </ScreenContainer>
     );
   }
 
@@ -65,21 +147,49 @@ export function LessonScreen() {
   const current = cards[index];
   const isLast = index === cards.length - 1;
 
+  const handleSelectOption = (opt: string) => {
+    setSelectedOption(opt);
+    const isCorrect = opt === current.answer;
+    if (isCorrect) {
+      if (user?.hapticsEnabled && Platform.OS !== 'web') {
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+      }
+    } else if (!user?.reduceMotion) {
+      shakeX.value = withSequence(
+        withTiming(-8, { duration: 60 }),
+        withTiming(8, { duration: 60 }),
+        withTiming(-6, { duration: 60 }),
+        withTiming(0, { duration: 60 }),
+      );
+    }
+  };
+
   const handleComplete = async () => {
     setCompleting(true);
     try {
       const res = await apiRequest<{
         alreadyCompleted: boolean;
         xpAwarded: number;
+        progress: {
+          streakCount: number;
+          rankedUp: boolean;
+          rank: { name: string };
+        };
       }>(`/lessons/${lesson.id}/complete`, { method: 'POST' });
       await refreshProfile();
-      Alert.alert(
-        res.data.alreadyCompleted ? 'Lesson Reviewed' : 'Lesson Complete!',
-        res.data.alreadyCompleted
-          ? 'Great practice!'
-          : `You earned +${res.data.xpAwarded} XP & Green Points!`,
-      );
-      navigation.goBack();
+      if (user?.hapticsEnabled && Platform.OS !== 'web') {
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+      }
+      setCelebration({
+        epAwarded: res.data.xpAwarded,
+        streakCount: res.data.progress.streakCount,
+        rankedUp: res.data.progress.rankedUp,
+        rankName: res.data.progress.rank.name,
+      });
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Could not complete.';
@@ -90,13 +200,19 @@ export function LessonScreen() {
   };
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.progress}>
-        Card {index + 1} of {cards.length}
-      </Text>
-      <Text style={styles.title}>{lesson.title}</Text>
+    <ScreenContainer scroll={false} contentStyle={styles.container}>
+      <View style={styles.top}>
+        <Text style={styles.progress}>
+          Card {index + 1} of {cards.length}
+        </Text>
+        <ProgressBar
+          progress={(index + 1) / cards.length}
+          reduceMotion={user?.reduceMotion === true}
+        />
+        <Text style={styles.title}>{lesson.title}</Text>
+      </View>
 
-      <View style={styles.card}>
+      <Animated.View style={[styles.card, shakeStyle]}>
         {current.type === 'multiple_choice' ? (
           <>
             <Text style={styles.cardBody}>{current.question}</Text>
@@ -110,111 +226,135 @@ export function LessonScreen() {
                     style={[
                       styles.optionBtn,
                       chosen && {
-                        borderColor: correct
-                          ? colors.primaryButton
-                          : colors.danger,
+                        borderColor: correct ? colors.success : colors.error,
                         backgroundColor: correct
-                          ? colors.primaryTint
+                          ? colors.successLight
                           : colors.dangerLight,
                       },
                     ]}
-                    onPress={() => setSelectedOption(opt)}
+                    onPress={() => handleSelectOption(opt)}
                   >
                     <Text style={styles.optionText}>{opt}</Text>
                   </Pressable>
                 );
               })}
             </View>
+            {selectedOption && selectedOption !== current.answer && (
+              <Text style={styles.retryHint}>
+                Not quite — try another answer!
+              </Text>
+            )}
           </>
         ) : (
-          <Text style={styles.cardBody}>{current.body}</Text>
+          <>
+            <LessonVectorDiagram track={lesson.track} />
+            <Text style={styles.cardBody}>{current.body}</Text>
+          </>
         )}
-      </View>
+      </Animated.View>
 
       <View style={styles.navRow}>
-        <Pressable
-          style={[styles.secondaryBtn, index === 0 && { opacity: 0.4 }]}
+        <PillButton
+          label="← Back"
+          variant="secondary"
           disabled={index === 0}
           onPress={() => {
             setSelectedOption(null);
             setIndex((i) => Math.max(0, i - 1));
           }}
-        >
-          <Text style={styles.secondaryText}>← Back</Text>
-        </Pressable>
-
-        {isLast ? (
-          <Pressable
-            style={styles.primaryBtn}
-            onPress={handleComplete}
-            disabled={completing}
-          >
-            <Text style={styles.primaryText}>
-              {completing ? 'Saving...' : 'Complete Lesson ✓'}
-            </Text>
-          </Pressable>
-        ) : (
-          <Pressable
-            style={styles.primaryBtn}
-            onPress={() => {
-              setSelectedOption(null);
-              setIndex((i) => i + 1);
-            }}
-          >
-            <Text style={styles.primaryText}>Next →</Text>
-          </Pressable>
-        )}
+        />
+        <View style={{ flex: 1 }}>
+          {isLast ? (
+            <PillButton
+              label="Complete Lesson ✓"
+              loading={completing}
+              onPress={handleComplete}
+            />
+          ) : (
+            <PillButton
+              label="Next →"
+              onPress={() => {
+                setSelectedOption(null);
+                setIndex((i) => i + 1);
+              }}
+            />
+          )}
+        </View>
       </View>
-    </View>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  celebrationWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.lg,
+  },
+  celebrationTitle: {
+    ...typeScale.celebration,
+    color: colors.deepGreen,
+    textAlign: 'center',
+  },
+  epCount: {
+    fontFamily: fonts.celebration,
+    fontSize: 36,
+    color: colors.forestGreen,
+  },
+  streakLine: {
+    ...typeScale.cardTitle,
+    color: colors.charcoal,
+  },
   container: {
     flex: 1,
-    padding: 20,
-    backgroundColor: colors.background,
     justifyContent: 'space-between',
   },
-  progress: { fontSize: 13, fontWeight: '700', color: colors.primaryButton },
-  title: { fontSize: 22, fontWeight: '800', color: colors.primary, marginTop: 4 },
+  top: { gap: spacing.sm },
+  progress: {
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.forestGreen,
+  },
+  title: {
+    ...typeScale.screenTitle,
+    color: colors.deepGreen,
+  },
   card: {
     flex: 1,
-    marginVertical: 20,
-    backgroundColor: colors.card,
-    borderRadius: 18,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.white,
+    borderRadius: radii.cardLg,
+    padding: spacing.xl,
     justifyContent: 'center',
+    ...shadows.card,
   },
-  cardBody: { fontSize: 18, lineHeight: 26, color: colors.text, fontWeight: '600' },
-  options: { marginTop: 20, gap: 10 },
+  cardBody: {
+    fontFamily: fonts.cardTitle,
+    fontSize: 18,
+    lineHeight: 26,
+    color: colors.charcoal,
+  },
+  options: { marginTop: spacing.lg, gap: spacing.sm },
   optionBtn: {
-    padding: 14,
-    borderRadius: 12,
+    minHeight: 48,
+    padding: spacing.md,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.border,
-    backgroundColor: colors.background,
+    backgroundColor: colors.offWhite,
+    justifyContent: 'center',
   },
-  optionText: { fontSize: 15, fontWeight: '600', color: colors.text },
-  navRow: { flexDirection: 'row', gap: 12 },
-  secondaryBtn: {
-    paddingVertical: 15,
-    paddingHorizontal: 20,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.card,
+  optionText: {
+    fontFamily: fonts.button,
+    fontSize: 15,
+    color: colors.charcoal,
   },
-  secondaryText: { fontWeight: '700', color: colors.text },
-  primaryBtn: {
-    flex: 1,
-    backgroundColor: colors.primaryButton,
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
+  retryHint: {
+    marginTop: spacing.md,
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.error,
   },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  navRow: { flexDirection: 'row', gap: spacing.md },
 });

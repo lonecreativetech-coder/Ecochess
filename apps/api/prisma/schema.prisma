@@ -80,6 +80,21 @@ enum NotificationType {
   BADGE_EARNED
 }
 
+enum AnnouncementType {
+  URGENT
+  WORKSHOP
+  EVENT
+  OFFER
+  NEWS
+}
+
+enum GpTransactionType {
+  ECOSCAN_REWARD
+  EVENT_REWARD
+  STREAK_FREEZE_SPEND
+  ADMIN_ADJUSTMENT
+}
+
 enum LeaderboardScope {
   INDIVIDUAL
   SCHOOL
@@ -138,15 +153,30 @@ model CohortFacilitator {
 model User {
   id                      String                   @id @default(uuid())
   name                    String?
+  firstName               String?
+  lastName                String?
+  username                String?                  @unique
+  usernameUpdatedAt       DateTime?
   phone                   String                   @unique
   ageBand                 String?
+  avatarId                String                   @default("beaver_1")
+  chessLevel              String?
+  firstGoal               String?
+  reminderTime            String?
+  autoProtectStreak       Boolean                  @default(true)
+  hapticsEnabled          Boolean                  @default(true)
+  reduceMotion            Boolean?
+  soundEnabled            Boolean                  @default(true)
   role                    Role                     @default(STUDENT)
   cohortId                String?
   cohort                  Cohort?                  @relation(fields: [cohortId], references: [id])
   lifetimeGreenPoints     Int                      @default(0)
+  epMonthly               Int                      @default(0)
+  epMonthKey              String?
   greenPointBalance       Int                      @default(0)
   streakCount             Int                      @default(0)
   streakLastDate          DateTime?
+  lastAutoFreezeDate      DateTime?
   deletedAt               DateTime?
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
@@ -162,6 +192,9 @@ model User {
   eventRegistrations      EventRegistration[]
   badges                  UserBadge[]
   streakFreezes           StreakFreeze[]
+  gpTransactions          GpTransaction[]
+  createdAnnouncements    Announcement[]
+  announcementReads       AnnouncementRead[]
   notifications           Notification[]
   notificationPreferences NotificationPreference[]
   auditLogs               AuditLog[]
@@ -216,7 +249,9 @@ model ConsentRecord {
   userId        String
   user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   consentType   ConsentType
-  guardianName  String
+  noticeVersion String               @default("1.0")
+  ageBand       String?
+  guardianName  String?
   guardianPhone String?
   captureMethod ConsentCaptureMethod @default(IN_APP_CHECKBOX)
   grantedAt     DateTime             @default(now())
@@ -261,6 +296,7 @@ model Puzzle {
   solution       Json
   hintText       String
   xpValue        Int             @default(25)
+  isDaily        Boolean         @default(false)
   isActive       Boolean         @default(true)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -293,6 +329,8 @@ model WasteLogEntry {
   photoRef          String
   status            WasteLogStatus @default(PENDING)
   reviewNote        String?
+  gpAwarded         Int            @default(0)
+  epAwarded         Int            @default(0)
   resubmissionCount Int            @default(0)
   reviewedById      String?
   reviewedBy        User?          @relation("FacilitatorReviews", fields: [reviewedById], references: [id])
@@ -313,6 +351,12 @@ model Event {
   venue                String
   maxCapacity          Int?
   currentRegistrations Int                 @default(0)
+  registrationDeadline DateTime?
+  requiresCode         Boolean             @default(false)
+  eventCode            String?
+  formSchema           Json?
+  gpReward             Int                 @default(0)
+  epReward             Int                 @default(0)
   targetAll            Boolean             @default(true)
   createdById          String
   createdBy            User                @relation(fields: [createdById], references: [id])
@@ -338,17 +382,53 @@ model EventTarget {
 }
 
 model EventRegistration {
-  id           String                  @id @default(uuid())
-  userId       String
-  user         User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  eventId      String
-  event        Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  status       EventRegistrationStatus @default(REGISTERED)
-  registeredAt DateTime                @default(now())
-  updatedAt    DateTime                @updatedAt
+  id                    String                  @id @default(uuid())
+  userId                String
+  user                  User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventId               String
+  event                 Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  status                EventRegistrationStatus @default(REGISTERED)
+  contactPhone          String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  guardianTermsAccepted Boolean                 @default(false)
+  answers               Json?
+  registeredAt          DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
 
   @@unique([userId, eventId])
   @@index([eventId])
+}
+
+model Announcement {
+  id          String             @id @default(uuid())
+  title       String
+  excerpt     String
+  body        String
+  type        AnnouncementType   @default(NEWS)
+  isPinned    Boolean            @default(false)
+  imageUrl    String?
+  deepLink    String?
+  publishAt   DateTime           @default(now())
+  expiresAt   DateTime?
+  audience    String             @default("ALL")
+  createdById String
+  createdBy   User               @relation(fields: [createdById], references: [id])
+  createdAt   DateTime           @default(now())
+  reads       AnnouncementRead[]
+
+  @@index([isPinned, publishAt])
+}
+
+model AnnouncementRead {
+  announcementId String
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readAt         DateTime     @default(now())
+
+  @@id([announcementId, userId])
+  @@index([userId])
 }
 
 model Badge {
@@ -386,6 +466,19 @@ model StreakFreeze {
   @@index([userId, status])
 }
 
+model GpTransaction {
+  id          String            @id @default(uuid())
+  userId      String
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount      Int
+  type        GpTransactionType
+  description String
+  referenceId String?
+  createdAt   DateTime          @default(now())
+
+  @@index([userId, createdAt])
+}
+
 model Notification {
   id     String           @id @default(uuid())
   userId String
@@ -410,14 +503,17 @@ model NotificationPreference {
 }
 
 model LeaderboardEntry {
-  id         String           @id @default(uuid())
-  scope      LeaderboardScope
-  period     String
-  entityId   String
-  entityName String
-  xpTotal    Int
-  rank       Int
-  updatedAt  DateTime         @updatedAt
+  id                 String           @id @default(uuid())
+  scope              LeaderboardScope
+  period             String
+  entityId           String
+  entityName         String
+  avatarId           String?
+  xpTotal            Int
+  averageEp          Int              @default(0)
+  activeStudentCount Int              @default(0)
+  rank               Int
+  updatedAt          DateTime         @updatedAt
 
   @@unique([scope, period, entityId])
   @@index([scope, period, rank])

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   AuditAction,
   ConsentType,
+  GpTransactionType,
   Role,
   WasteLogStatus,
 } from '../generated/prisma/client.js';
@@ -28,7 +29,8 @@ export interface UploadedPhoto {
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_RESUBMISSIONS = 3;
-const DEFAULT_XP_PER_LOG = 20;
+const DEFAULT_GP_PER_LOG = 20;
+const DEFAULT_EP_BONUS = 10;
 const UPLOAD_DIR = join(process.cwd(), 'uploads', 'waste-logs');
 
 function parseStatus(raw?: string): WasteLogStatus | undefined {
@@ -75,13 +77,25 @@ export class WasteLogsService {
     return `/uploads/waste-logs/${filename}`;
   }
 
-  private async getXpPerLog(): Promise<number> {
-    const cfg = await this.prisma.appConfig.findUnique({
-      where: { key: 'ecoscan_xp_per_log' },
-    });
-    return typeof cfg?.value === 'number' && cfg.value >= 0
-      ? cfg.value
-      : DEFAULT_XP_PER_LOG;
+  private async getRewardsConfig(): Promise<{ gpPerLog: number; epBonus: number }> {
+    const [gpCfg, epCfg] = await Promise.all([
+      this.prisma.appConfig.findUnique({
+        where: { key: 'ecoscan_gp_per_log' },
+      }),
+      this.prisma.appConfig.findUnique({
+        where: { key: 'ecoscan_ep_bonus' },
+      }),
+    ]);
+    return {
+      gpPerLog:
+        typeof gpCfg?.value === 'number' && gpCfg.value >= 0
+          ? gpCfg.value
+          : DEFAULT_GP_PER_LOG,
+      epBonus:
+        typeof epCfg?.value === 'number' && epCfg.value >= 0
+          ? epCfg.value
+          : DEFAULT_EP_BONUS,
+    };
   }
 
   async submit(userId: string, rawBagCount: unknown, photo?: UploadedPhoto) {
@@ -98,7 +112,9 @@ export class WasteLogsService {
       this.prisma.consentRecord.findFirst({
         where: {
           userId,
-          consentType: ConsentType.MEDIA_CAPTURE,
+          consentType: {
+            in: [ConsentType.DATA_PROCESSING, ConsentType.MEDIA_CAPTURE],
+          },
           revokedAt: null,
         },
       }),
@@ -117,7 +133,7 @@ export class WasteLogsService {
       throw new ForbiddenException({
         code: 'CONSENT_REQUIRED',
         message:
-          'Parental/guardian media consent is required before submitting photos.',
+          'Accept the privacy notice in onboarding before submitting EcoScan logs.',
       });
     }
 
@@ -241,7 +257,16 @@ export class WasteLogsService {
     if (role === Role.PROGRAM_ADMIN) {
       return this.prisma.wasteLogEntry.findMany({
         where: { status, ...(cohortId ? { cohortId } : {}) },
-        include: { user: { select: { id: true, name: true } } },
+        include: {
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              name: true,
+              username: true,
+            },
+          },
+        },
         orderBy: { createdAt: 'asc' },
       });
     }
@@ -266,7 +291,16 @@ export class WasteLogsService {
 
     return this.prisma.wasteLogEntry.findMany({
       where: { status, cohortId: { in: targetCohortIds } },
-      include: { user: { select: { id: true, name: true } } },
+      include: {
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            name: true,
+            username: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'asc' },
     });
   }
@@ -321,7 +355,7 @@ export class WasteLogsService {
       typeof noteRaw === 'string' && noteRaw.trim().length > 0
         ? noteRaw.trim()
         : null;
-    const xpPerLog = await this.getXpPerLog();
+    const { gpPerLog, epBonus } = await this.getRewardsConfig();
 
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.wasteLogEntry.update({
@@ -331,6 +365,9 @@ export class WasteLogsService {
           reviewNote,
           reviewedById: reviewerId,
           reviewedAt: new Date(),
+          ...(decision === WasteLogStatus.APPROVED
+            ? { gpAwarded: gpPerLog, epAwarded: epBonus }
+            : {}),
         },
       });
 
@@ -345,9 +382,13 @@ export class WasteLogsService {
         },
       });
 
-      if (decision === WasteLogStatus.APPROVED && xpPerLog > 0) {
-        await this.progression.awardPoints(tx, entry.userId, xpPerLog, {
+      if (decision === WasteLogStatus.APPROVED) {
+        await this.progression.awardPoints(tx, entry.userId, epBonus, {
           countForStreak: false,
+          gpDelta: gpPerLog,
+          gpType: GpTransactionType.ECOSCAN_REWARD,
+          gpDescription: `EcoScan approved (${entry.bagCount} bags)`,
+          gpReferenceId: entryId,
         });
       }
 

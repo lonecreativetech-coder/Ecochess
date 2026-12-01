@@ -47,32 +47,66 @@ export class EventsService {
           ...(type ? { type } : {}),
           OR: [
             { targetAll: true },
-            ...(cohortId
-              ? [{ targets: { some: { cohortId } } }]
-              : []),
-            ...(schoolId
-              ? [{ targets: { some: { schoolId } } }]
-              : []),
+            ...(cohortId ? [{ targets: { some: { cohortId } } }] : []),
+            ...(schoolId ? [{ targets: { some: { schoolId } } }] : []),
           ],
+        },
+        select: {
+          id: true,
+          title: true,
+          description: true,
+          type: true,
+          date: true,
+          venue: true,
+          maxCapacity: true,
+          currentRegistrations: true,
+          registrationDeadline: true,
+          requiresCode: true,
+          formSchema: true,
+          gpReward: true,
+          epReward: true,
         },
         orderBy: { date: 'asc' },
       }),
       this.prisma.eventRegistration.findMany({
-        where: { userId, status: EventRegistrationStatus.REGISTERED },
-        select: { eventId: true },
+        where: { userId },
+        select: { eventId: true, status: true },
       }),
     ]);
 
-    const regSet = new Set(registrations.map((r) => r.eventId));
-    return events.map((ev) => ({
-      ...ev,
-      registered: regSet.has(ev.id),
-    }));
+    const regMap = new Map(registrations.map((r) => [r.eventId, r.status]));
+    return events.map((ev) => {
+      const status = regMap.get(ev.id) ?? null;
+      return {
+        ...ev,
+        registered:
+          status === EventRegistrationStatus.REGISTERED ||
+          status === EventRegistrationStatus.ATTENDED,
+        registrationStatus: status,
+      };
+    });
   }
 
   async getOne(userId: string, eventId: string) {
     const [event, reg] = await Promise.all([
-      this.prisma.event.findFirst({ where: { id: eventId, isActive: true } }),
+      this.prisma.event.findFirst({
+        where: { id: eventId, isActive: true },
+        select: {
+          id: true,
+          title: true,
+          description: true,
+          type: true,
+          date: true,
+          venue: true,
+          maxCapacity: true,
+          currentRegistrations: true,
+          registrationDeadline: true,
+          requiresCode: true,
+          formSchema: true,
+          gpReward: true,
+          epReward: true,
+        },
+      }),
       this.prisma.eventRegistration.findUnique({
         where: { userId_eventId: { userId, eventId } },
       }),
@@ -82,11 +116,25 @@ export class EventsService {
     }
     return {
       ...event,
-      registered: reg?.status === EventRegistrationStatus.REGISTERED,
+      registered:
+        reg?.status === EventRegistrationStatus.REGISTERED ||
+        reg?.status === EventRegistrationStatus.ATTENDED,
+      registrationStatus: reg?.status ?? null,
     };
   }
 
-  async register(userId: string, eventId: string) {
+  async register(
+    userId: string,
+    eventId: string,
+    input: {
+      eventCode?: unknown;
+      contactPhone?: unknown;
+      emergencyContactName?: unknown;
+      emergencyContactPhone?: unknown;
+      guardianTermsAccepted?: unknown;
+      answers?: unknown;
+    } = {},
+  ) {
     return this.prisma.$transaction(async (tx) => {
       const event = await tx.event.findFirst({
         where: { id: eventId, isActive: true },
@@ -95,10 +143,36 @@ export class EventsService {
         throw new NotFoundException('Event not found.');
       }
 
+      if (
+        event.registrationDeadline &&
+        event.registrationDeadline.getTime() < Date.now()
+      ) {
+        throw new ConflictException({
+          code: 'REGISTRATION_CLOSED',
+          message: 'Registration for this event has closed.',
+        });
+      }
+
+      if (event.requiresCode) {
+        const supplied =
+          typeof input.eventCode === 'string'
+            ? input.eventCode.trim().toUpperCase()
+            : '';
+        if (!supplied || supplied !== (event.eventCode ?? '').toUpperCase()) {
+          throw new BadRequestException({
+            code: 'INVALID_EVENT_CODE',
+            message: "That code isn't right — ask your facilitator.",
+          });
+        }
+      }
+
       const existing = await tx.eventRegistration.findUnique({
         where: { userId_eventId: { userId, eventId } },
       });
-      if (existing?.status === EventRegistrationStatus.REGISTERED) {
+      if (
+        existing?.status === EventRegistrationStatus.REGISTERED ||
+        existing?.status === EventRegistrationStatus.ATTENDED
+      ) {
         throw new ConflictException({
           code: 'ALREADY_REGISTERED',
           message: 'You are already registered for this event.',
@@ -121,9 +195,37 @@ export class EventsService {
           userId,
           eventId,
           status: EventRegistrationStatus.REGISTERED,
+          contactPhone:
+            typeof input.contactPhone === 'string'
+              ? input.contactPhone.trim()
+              : null,
+          emergencyContactName:
+            typeof input.emergencyContactName === 'string'
+              ? input.emergencyContactName.trim()
+              : null,
+          emergencyContactPhone:
+            typeof input.emergencyContactPhone === 'string'
+              ? input.emergencyContactPhone.trim()
+              : null,
+          guardianTermsAccepted: input.guardianTermsAccepted === true,
+          answers: (input.answers ?? null) as object,
         },
         update: {
           status: EventRegistrationStatus.REGISTERED,
+          contactPhone:
+            typeof input.contactPhone === 'string'
+              ? input.contactPhone.trim()
+              : null,
+          emergencyContactName:
+            typeof input.emergencyContactName === 'string'
+              ? input.emergencyContactName.trim()
+              : null,
+          emergencyContactPhone:
+            typeof input.emergencyContactPhone === 'string'
+              ? input.emergencyContactPhone.trim()
+              : null,
+          guardianTermsAccepted: input.guardianTermsAccepted === true,
+          answers: (input.answers ?? null) as object,
         },
       });
 
@@ -159,19 +261,7 @@ export class EventsService {
     });
   }
 
-  async create(
-    createdById: string,
-    input: {
-      title?: unknown;
-      description?: unknown;
-      type?: unknown;
-      date?: unknown;
-      venue?: unknown;
-      maxCapacity?: unknown;
-      schoolIds?: unknown;
-      cohortIds?: unknown;
-    },
-  ) {
+  async create(createdById: string, input: Record<string, unknown>) {
     const title =
       typeof input.title === 'string' ? input.title.trim() : '';
     const venue =
@@ -216,6 +306,24 @@ export class EventsService {
         date,
         venue,
         maxCapacity,
+        registrationDeadline:
+          typeof input.registrationDeadline === 'string'
+            ? new Date(input.registrationDeadline)
+            : null,
+        requiresCode: input.requiresCode === true,
+        eventCode:
+          typeof input.eventCode === 'string'
+            ? input.eventCode.trim().toUpperCase()
+            : null,
+        formSchema: (input.formSchema ?? null) as object,
+        gpReward:
+          typeof input.gpReward === 'number' && input.gpReward >= 0
+            ? input.gpReward
+            : 0,
+        epReward:
+          typeof input.epReward === 'number' && input.epReward >= 0
+            ? input.epReward
+            : 0,
         targetAll,
         createdById,
         targets: targetAll
@@ -231,17 +339,7 @@ export class EventsService {
     });
   }
 
-  async update(
-    eventId: string,
-    input: {
-      title?: unknown;
-      description?: unknown;
-      date?: unknown;
-      venue?: unknown;
-      maxCapacity?: unknown;
-      isActive?: unknown;
-    },
-  ) {
+  async update(eventId: string, input: Record<string, unknown>) {
     const existing = await this.prisma.event.findUnique({
       where: { id: eventId },
     });
@@ -279,6 +377,15 @@ export class EventsService {
     }
     if (typeof input.isActive === 'boolean') {
       data.isActive = input.isActive;
+    }
+    if (typeof input.requiresCode === 'boolean') {
+      data.requiresCode = input.requiresCode;
+    }
+    if (typeof input.eventCode === 'string') {
+      data.eventCode = input.eventCode.trim().toUpperCase();
+    }
+    if (input.formSchema !== undefined) {
+      data.formSchema = input.formSchema;
     }
 
     return this.prisma.event.update({ where: { id: eventId }, data });

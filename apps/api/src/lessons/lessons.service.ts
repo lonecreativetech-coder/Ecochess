@@ -114,9 +114,13 @@ export class LessonsService {
           alreadyCompleted: true,
           xpAwarded: 0,
           progress: {
+            epLifetime: user.lifetimeGreenPoints,
+            epMonthly: user.epMonthly,
+            gpBalance: user.greenPointBalance,
             lifetimeGreenPoints: user.lifetimeGreenPoints,
             greenPointBalance: user.greenPointBalance,
             streakCount: user.streakCount,
+            autoFreezeApplied: false,
             rank: rankFor(user.lifetimeGreenPoints),
             rankedUp: false,
           },

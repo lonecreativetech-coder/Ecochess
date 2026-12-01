@@ -41,15 +41,30 @@ async function storeRefreshToken(token: string | null): Promise<void> {
 
 export interface UserProfile {
   id: string;
+  firstName: string | null;
+  lastName: string | null;
   name: string | null;
+  username: string | null;
   phone: string;
   ageBand: string | null;
+  avatarId: string;
+  chessLevel: string | null;
+  firstGoal: string | null;
+  reminderTime: string | null;
+  autoProtectStreak: boolean;
+  hapticsEnabled: boolean;
+  reduceMotion: boolean | null;
+  soundEnabled: boolean;
   role: string;
   cohortId: string | null;
+  epLifetime: number;
+  epMonthly: number;
+  gpBalance: number;
   lifetimeGreenPoints: number;
   greenPointBalance: number;
   streakCount: number;
   freezesHeld: number;
+  lastAutoFreezeDate: string | null;
   rank: {
     tier: number;
     name: string;
@@ -57,8 +72,27 @@ export interface UserProfile {
   };
 }
 
+export interface AppConfigData {
+  tierThresholds: Array<{ tier: number; name: string; minPoints: number }>;
+  streakFreezeCostGp: number;
+  streakFreezeMaxHeld: number;
+  ecoscanGpPerLog: number;
+  ecoscanEpBonus: number;
+  minActiveStudentsForSchoolBoard: number;
+  noticeVersion: string;
+}
+
+export interface ConsentStatus {
+  accepted: boolean;
+  noticeVersion: string | null;
+  currentNoticeVersion: string;
+  needsReconsent: boolean;
+}
+
 interface AuthContextValue {
   user: UserProfile | null;
+  config: AppConfigData | null;
+  consent: ConsentStatus | null;
   isLoading: boolean;
   completeOtpLogin: (
     accessToken: string,
@@ -72,11 +106,19 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [config, setConfig] = useState<AppConfigData | null>(null);
+  const [consent, setConsent] = useState<ConsentStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshProfile = useCallback(async () => {
-    const res = await apiRequest<UserProfile>('/users/me');
-    setUser(res.data);
+    const [profileRes, cfgRes, consentRes] = await Promise.all([
+      apiRequest<UserProfile>('/users/me'),
+      apiRequest<AppConfigData>('/config').catch(() => null),
+      apiRequest<ConsentStatus>('/users/me/consent').catch(() => null),
+    ]);
+    setUser(profileRes.data);
+    if (cfgRes) setConfig(cfgRes.data);
+    if (consentRes) setConsent(consentRes.data);
   }, []);
 
   const refreshTokens = useCallback(async (): Promise<string | null> => {
@@ -144,11 +186,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setApiAccessToken(null);
     await storeRefreshToken(null);
     setUser(null);
+    setConsent(null);
   }, []);
 
   return (
     <AuthContext.Provider
-      value={{ user, isLoading, completeOtpLogin, refreshProfile, signOut }}
+      value={{
+        user,
+        config,
+        consent,
+        isLoading,
+        completeOtpLogin,
+        refreshProfile,
+        signOut,
+      }}
     >
       {children}
     </AuthContext.Provider>

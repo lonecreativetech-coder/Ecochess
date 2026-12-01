@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -12,14 +11,24 @@ import {
 } from 'react-native';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { colors } from '../theme';
+import { BeaverAvatar } from '../components/BeaverAvatar';
+import { PillButton } from '../components/PillButton';
+import { ScreenContainer } from '../components/ScreenContainer';
+import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 export function LoginScreen() {
   const { completeOtpLogin } = useAuth();
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
+  const [countdown, setCountdown] = useState(0);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [countdown]);
 
   const handleRequestOtp = async () => {
     if (!phone.trim()) {
@@ -33,6 +42,7 @@ export function LoginScreen() {
         body: { phone: phone.trim() },
       });
       setStep('otp');
+      setCountdown(60);
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Could not send OTP.';
@@ -67,145 +77,159 @@ export function LoginScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <View style={styles.card}>
-        <Text style={styles.brand}>EcoChess</Text>
-        <Text style={styles.subtitle}>
-          Learn chess. Collect waste. Level up your school.
-        </Text>
+    <ScreenContainer scroll={false} contentStyle={styles.center}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={styles.wrap}
+      >
+        <View style={styles.card}>
+          <View style={styles.brandRow}>
+            <BeaverAvatar avatarId="beaver_1" size={52} />
+            <View>
+              <Text style={styles.brand}>EcoChess</Text>
+              <Text style={styles.stepTag}>Step 1 of 11</Text>
+            </View>
+          </View>
+          <Text style={styles.subtitle}>
+            Enter your phone number to sign in or create your account.
+          </Text>
 
-        {step === 'phone' ? (
-          <>
-            <Text style={styles.label}>Phone Number</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. 08012345678"
-              keyboardType="phone-pad"
-              value={phone}
-              onChangeText={setPhone}
-              editable={!busy}
-            />
-            <Pressable
-              style={[styles.button, busy && styles.buttonDisabled]}
-              onPress={handleRequestOtp}
-              disabled={busy}
-            >
-              {busy ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.buttonText}>Send OTP Code</Text>
-              )}
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Text style={styles.label}>Enter 6-Digit Code sent to {phone}</Text>
-            <TextInput
-              style={[styles.input, styles.codeInput]}
-              placeholder="000000"
-              keyboardType="number-pad"
-              maxLength={6}
-              value={code}
-              onChangeText={setCode}
-              editable={!busy}
-            />
-            <Pressable
-              style={[styles.button, busy && styles.buttonDisabled]}
-              onPress={handleVerifyOtp}
-              disabled={busy}
-            >
-              {busy ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.buttonText}>Verify & Sign In</Text>
-              )}
-            </Pressable>
-            <Pressable
-              style={styles.linkButton}
-              onPress={() => {
-                setCode('');
-                setStep('phone');
-              }}
-            >
-              <Text style={styles.linkText}>Use a different phone number</Text>
-            </Pressable>
-          </>
-        )}
-      </View>
-    </KeyboardAvoidingView>
+          {step === 'phone' ? (
+            <>
+              <Text style={styles.label}>Phone Number</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="080 123 4567"
+                placeholderTextColor={colors.midGrey}
+                keyboardType="phone-pad"
+                value={phone}
+                onChangeText={setPhone}
+                editable={!busy}
+              />
+              <PillButton
+                label="Send OTP Code"
+                onPress={handleRequestOtp}
+                loading={busy}
+              />
+            </>
+          ) : (
+            <>
+              <Text style={styles.label}>
+                Enter the 6-digit code sent to {phone}
+              </Text>
+              <TextInput
+                style={[styles.input, styles.codeInput]}
+                placeholder="000000"
+                placeholderTextColor={colors.midGrey}
+                keyboardType="number-pad"
+                maxLength={6}
+                value={code}
+                onChangeText={setCode}
+                editable={!busy}
+              />
+              <PillButton
+                label="Verify & Continue"
+                onPress={handleVerifyOtp}
+                loading={busy}
+              />
+              <View style={styles.linksRow}>
+                <Pressable
+                  disabled={countdown > 0 || busy}
+                  onPress={handleRequestOtp}
+                  style={styles.linkBtn}
+                >
+                  <Text
+                    style={[
+                      styles.linkText,
+                      countdown > 0 && { color: colors.midGrey },
+                    ]}
+                  >
+                    {countdown > 0 ? `Resend in ${countdown}s` : 'Resend code'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setCode('');
+                    setStep('phone');
+                  }}
+                  style={styles.linkBtn}
+                >
+                  <Text style={styles.linkText}>Change phone</Text>
+                </Pressable>
+              </View>
+            </>
+          )}
+        </View>
+      </KeyboardAvoidingView>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  center: {
     flex: 1,
-    backgroundColor: colors.primaryTint,
     justifyContent: 'center',
-    padding: 20,
+  },
+  wrap: {
+    width: '100%',
   },
   card: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.white,
+    borderRadius: radii.cardLg,
+    padding: spacing.xl,
+    gap: spacing.md,
+    ...shadows.card,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
   },
   brand: {
-    fontSize: 32,
-    fontWeight: '800',
-    color: colors.primary,
-    marginBottom: 6,
+    ...typeScale.celebration,
+    color: colors.deepGreen,
+  },
+  stepTag: {
+    ...typeScale.caption,
   },
   subtitle: {
-    fontSize: 15,
-    color: colors.textMuted,
-    marginBottom: 24,
+    ...typeScale.body,
+    color: colors.midGrey,
+    marginBottom: spacing.xs,
   },
   label: {
+    fontFamily: fonts.button,
     fontSize: 14,
-    fontWeight: '600',
-    color: colors.text,
-    marginBottom: 8,
+    color: colors.charcoal,
   },
   input: {
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: radii.md,
+    padding: spacing.lg - 2,
+    fontFamily: fonts.body,
     fontSize: 16,
-    backgroundColor: colors.background,
-    marginBottom: 16,
+    color: colors.charcoal,
+    backgroundColor: colors.offWhite,
   },
   codeInput: {
     textAlign: 'center',
     letterSpacing: 8,
     fontSize: 22,
-    fontWeight: '700',
+    fontFamily: fonts.heading,
   },
-  button: {
-    backgroundColor: colors.primaryButton,
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
+  linksRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: spacing.xs,
   },
-  buttonDisabled: {
-    opacity: 0.6,
-  },
-  buttonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  linkButton: {
-    marginTop: 16,
-    alignItems: 'center',
+  linkBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
   },
   linkText: {
-    color: colors.primaryButton,
-    fontSize: 14,
-    fontWeight: '600',
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.forestGreen,
   },
 });

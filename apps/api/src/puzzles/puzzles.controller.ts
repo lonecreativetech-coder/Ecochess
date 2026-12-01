@@ -31,6 +31,11 @@ export class PuzzlesController {
     return ok(await this.puzzles.listPuzzles(user.id, difficulty));
   }
 
+  @Get('daily')
+  async daily(@CurrentUser() user: AuthenticatedUser) {
+    return ok(await this.puzzles.getDailyPuzzle(user.id));
+  }
+
   @Get(':id')
   async getOne(@Param('id') id: string) {
     return ok(await this.puzzles.getPuzzle(id));

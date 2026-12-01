@@ -2,9 +2,11 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   HttpCode,
   Inject,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -45,7 +47,7 @@ export class AuthController {
   @HttpCode(200)
   async verifyOtp(
     @Body() body: { phone?: unknown; code?: unknown },
-  ): Promise<Envelope<TokenPair & { isNewUser: boolean }>> {
+  ): Promise<Envelope<TokenPair & { isNewUser: boolean; role: string }>> {
     const phone = normalizePhone(body?.phone);
     if (!phone) {
       throw new BadRequestException('Enter a valid phone number.');
@@ -56,6 +58,15 @@ export class AuthController {
     }
     const result = await this.auth.verifyOtp(phone, code);
     return ok(result);
+  }
+
+  @Get('username/check')
+  @UseGuards(AuthGuard)
+  async checkUsername(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('username') username?: string,
+  ) {
+    return ok(await this.auth.checkUsernameAvailability(username, user.id));
   }
 
   @Post('refresh')
@@ -108,5 +119,21 @@ export class AuthController {
     }
     const result = await this.auth.joinCohort(user.id, code);
     return ok(result);
+  }
+
+  @Post('select-cohort')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.STUDENT)
+  @HttpCode(200)
+  async selectCohort(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: { cohortId?: unknown },
+  ): Promise<Envelope<JoinCohortResult>> {
+    const cohortId =
+      typeof body?.cohortId === 'string' ? body.cohortId.trim() : '';
+    if (!cohortId) {
+      throw new BadRequestException('cohortId is required.');
+    }
+    return ok(await this.auth.selectCohort(user.id, cohortId));
   }
 }

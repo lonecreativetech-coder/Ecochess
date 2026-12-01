@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AuthService } from '../auth/auth.service.js';
 import { OtpService } from '../auth/otp.service.js';
 import { normalizePhone } from '../auth/phone.js';
 import { TokensService } from '../auth/tokens.service.js';
@@ -16,7 +18,18 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { rankFor, type RankInfo } from './ladder.js';
 
-const VALID_AGE_BANDS = new Set(['UNDER_10', '10_13', '14_17', '18_PLUS']);
+const VALID_AGE_BANDS = new Set([
+  '9_11',
+  '12_14',
+  '15_17',
+  '18_PLUS',
+  'UNDER_10',
+  '10_13',
+  '14_17',
+]);
+const USERNAME_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+const CURRENT_NOTICE_VERSION = '1.0';
+
 const ALL_NOTIFICATION_TYPES: NotificationType[] = [
   NotificationType.STREAK_REMINDER,
   NotificationType.RANK_UP,
@@ -27,15 +40,30 @@ const ALL_NOTIFICATION_TYPES: NotificationType[] = [
 
 export interface UserProfileResponse {
   id: string;
+  firstName: string | null;
+  lastName: string | null;
   name: string | null;
+  username: string | null;
   phone: string;
   ageBand: string | null;
+  avatarId: string;
+  chessLevel: string | null;
+  firstGoal: string | null;
+  reminderTime: string | null;
+  autoProtectStreak: boolean;
+  hapticsEnabled: boolean;
+  reduceMotion: boolean | null;
+  soundEnabled: boolean;
   role: string;
   cohortId: string | null;
+  epLifetime: number;
+  epMonthly: number;
+  gpBalance: number;
   lifetimeGreenPoints: number;
   greenPointBalance: number;
   streakCount: number;
   freezesHeld: number;
+  lastAutoFreezeDate: Date | null;
   rank: RankInfo;
 }
 
@@ -45,6 +73,7 @@ export class UsersService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(OtpService) private readonly otp: OtpService,
     @Inject(TokensService) private readonly tokens: TokensService,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
   async getProfile(userId: string): Promise<UserProfileResponse> {
@@ -63,38 +92,99 @@ export class UsersService {
       throw new NotFoundException();
     }
 
+    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const epMonthly =
+      user.epMonthKey === currentMonthKey ? user.epMonthly : 0;
+
     return {
       id: user.id,
-      name: user.name,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      name: user.name ?? user.firstName,
+      username: user.username,
       phone: user.phone,
       ageBand: user.ageBand,
+      avatarId: user.avatarId,
+      chessLevel: user.chessLevel,
+      firstGoal: user.firstGoal,
+      reminderTime: user.reminderTime,
+      autoProtectStreak: user.autoProtectStreak,
+      hapticsEnabled: user.hapticsEnabled,
+      reduceMotion: user.reduceMotion,
+      soundEnabled: user.soundEnabled,
       role: user.role,
       cohortId: user.cohortId,
+      epLifetime: user.lifetimeGreenPoints,
+      epMonthly,
+      gpBalance: user.greenPointBalance,
       lifetimeGreenPoints: user.lifetimeGreenPoints,
       greenPointBalance: user.greenPointBalance,
       streakCount: user.streakCount,
       freezesHeld,
+      lastAutoFreezeDate: user.lastAutoFreezeDate,
       rank: rankFor(user.lifetimeGreenPoints),
     };
   }
 
   async updateProfile(
     userId: string,
-    input: { name?: unknown; ageBand?: unknown },
+    input: Record<string, unknown>,
   ): Promise<UserProfileResponse> {
-    const data: { name?: string; ageBand?: string } = {};
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || user.deletedAt !== null) {
+      throw new NotFoundException();
+    }
 
-    if (input.name !== undefined) {
-      if (typeof input.name !== 'string') {
-        throw new BadRequestException('Name must be a string.');
+    const data: Record<string, unknown> = {};
+
+    if (input.firstName !== undefined) {
+      if (typeof input.firstName !== 'string' || !input.firstName.trim()) {
+        throw new BadRequestException('firstName must be a non-empty string.');
       }
-      const trimmed = input.name.trim();
-      if (trimmed.length === 0 || trimmed.length > 100) {
-        throw new BadRequestException(
-          'Name must be between 1 and 100 characters.',
-        );
+      data.firstName = input.firstName.trim().slice(0, 50);
+    }
+
+    if (input.lastName !== undefined) {
+      if (typeof input.lastName !== 'string' || !input.lastName.trim()) {
+        throw new BadRequestException('lastName must be a non-empty string.');
       }
-      data.name = trimmed;
+      data.lastName = input.lastName.trim().slice(0, 50);
+    }
+
+    if (data.firstName !== undefined || data.lastName !== undefined) {
+      const fn = (data.firstName as string | undefined) ?? user.firstName ?? '';
+      const ln = (data.lastName as string | undefined) ?? user.lastName ?? '';
+      data.name = `${fn} ${ln}`.trim();
+    } else if (input.name !== undefined) {
+      if (typeof input.name !== 'string' || !input.name.trim()) {
+        throw new BadRequestException('name must be a non-empty string.');
+      }
+      data.name = input.name.trim().slice(0, 100);
+    }
+
+    if (input.username !== undefined) {
+      if (
+        user.username &&
+        user.usernameUpdatedAt &&
+        Date.now() - user.usernameUpdatedAt.getTime() < USERNAME_COOLDOWN_MS
+      ) {
+        throw new BadRequestException({
+          code: 'USERNAME_COOLDOWN',
+          message: 'You can change your username once every 30 days.',
+        });
+      }
+      const check = await this.auth.checkUsernameAvailability(
+        input.username,
+        userId,
+      );
+      if (!check.available || !check.normalized) {
+        throw new ConflictException({
+          code: 'USERNAME_UNAVAILABLE',
+          message: check.reason ?? 'Username is not available.',
+        });
+      }
+      data.username = check.normalized;
+      data.usernameUpdatedAt = new Date();
     }
 
     if (input.ageBand !== undefined) {
@@ -103,10 +193,38 @@ export class UsersService {
         !VALID_AGE_BANDS.has(input.ageBand)
       ) {
         throw new BadRequestException(
-          'ageBand must be one of: UNDER_10, 10_13, 14_17, 18_PLUS.',
+          'ageBand must be one of: 9_11, 12_14, 15_17, 18_PLUS.',
         );
       }
       data.ageBand = input.ageBand;
+    }
+
+    if (typeof input.avatarId === 'string' && input.avatarId.trim()) {
+      data.avatarId = input.avatarId.trim().slice(0, 50);
+    }
+    if (typeof input.chessLevel === 'string') {
+      data.chessLevel = input.chessLevel.trim().slice(0, 40);
+    }
+    if (typeof input.firstGoal === 'string') {
+      data.firstGoal = input.firstGoal.trim().slice(0, 40);
+    }
+    if (input.reminderTime !== undefined) {
+      data.reminderTime =
+        typeof input.reminderTime === 'string'
+          ? input.reminderTime.trim().slice(0, 20)
+          : null;
+    }
+    if (typeof input.autoProtectStreak === 'boolean') {
+      data.autoProtectStreak = input.autoProtectStreak;
+    }
+    if (typeof input.hapticsEnabled === 'boolean') {
+      data.hapticsEnabled = input.hapticsEnabled;
+    }
+    if (typeof input.reduceMotion === 'boolean' || input.reduceMotion === null) {
+      data.reduceMotion = input.reduceMotion;
+    }
+    if (typeof input.soundEnabled === 'boolean') {
+      data.soundEnabled = input.soundEnabled;
     }
 
     if (Object.keys(data).length === 0) {
@@ -117,29 +235,39 @@ export class UsersService {
     return this.getProfile(userId);
   }
 
+  private async getCurrentNoticeVersion(): Promise<string> {
+    const cfg = await this.prisma.appConfig.findUnique({
+      where: { key: 'privacy_notice_version' },
+    });
+    return typeof cfg?.value === 'string' ? cfg.value : CURRENT_NOTICE_VERSION;
+  }
+
   async grantConsent(
     userId: string,
     input: {
       consentType?: unknown;
+      noticeVersion?: unknown;
+      ageBand?: unknown;
       guardianName?: unknown;
       guardianPhone?: unknown;
       captureMethod?: unknown;
     },
   ) {
-    if (
-      input.consentType !== ConsentType.MEDIA_CAPTURE &&
-      input.consentType !== ConsentType.DATA_PROCESSING
-    ) {
-      throw new BadRequestException(
-        'consentType must be MEDIA_CAPTURE or DATA_PROCESSING.',
-      );
-    }
+    const consentType =
+      input.consentType === ConsentType.MEDIA_CAPTURE
+        ? ConsentType.MEDIA_CAPTURE
+        : ConsentType.DATA_PROCESSING;
+
+    const currentVersion = await this.getCurrentNoticeVersion();
+    const noticeVersion =
+      typeof input.noticeVersion === 'string' && input.noticeVersion.trim()
+        ? input.noticeVersion.trim()
+        : currentVersion;
 
     const guardianName =
-      typeof input.guardianName === 'string' ? input.guardianName.trim() : '';
-    if (!guardianName || guardianName.length > 100) {
-      throw new BadRequestException('A valid guardianName is required.');
-    }
+      typeof input.guardianName === 'string' && input.guardianName.trim()
+        ? input.guardianName.trim()
+        : null;
 
     let guardianPhone: string | null = null;
     if (input.guardianPhone !== undefined && input.guardianPhone !== null) {
@@ -157,7 +285,10 @@ export class UsersService {
     return this.prisma.consentRecord.create({
       data: {
         userId,
-        consentType: input.consentType,
+        consentType,
+        noticeVersion,
+        ageBand:
+          typeof input.ageBand === 'string' ? input.ageBand.trim() : null,
         guardianName,
         guardianPhone,
         captureMethod,
@@ -166,24 +297,44 @@ export class UsersService {
   }
 
   async getConsentStatus(userId: string) {
-    const active = await this.prisma.consentRecord.findMany({
-      where: { userId, revokedAt: null },
-      orderBy: { grantedAt: 'desc' },
-    });
+    const [active, currentNoticeVersion] = await Promise.all([
+      this.prisma.consentRecord.findMany({
+        where: { userId, revokedAt: null },
+        orderBy: { grantedAt: 'desc' },
+      }),
+      this.getCurrentNoticeVersion(),
+    ]);
 
-    const mediaCapture = active.find(
-      (c) => c.consentType === ConsentType.MEDIA_CAPTURE,
-    );
     const dataProcessing = active.find(
       (c) => c.consentType === ConsentType.DATA_PROCESSING,
     );
+    const mediaCapture = active.find(
+      (c) => c.consentType === ConsentType.MEDIA_CAPTURE,
+    );
+
+    const acceptedVersion = dataProcessing?.noticeVersion ?? null;
+    const needsReconsent =
+      !dataProcessing || acceptedVersion !== currentNoticeVersion;
 
     return {
-      MEDIA_CAPTURE: mediaCapture
-        ? { granted: true, grantedAt: mediaCapture.grantedAt, guardianName: mediaCapture.guardianName }
-        : { granted: false },
+      accepted: Boolean(dataProcessing),
+      noticeVersion: acceptedVersion,
+      currentNoticeVersion,
+      needsReconsent,
+      acceptedAt: dataProcessing?.grantedAt ?? null,
       DATA_PROCESSING: dataProcessing
-        ? { granted: true, grantedAt: dataProcessing.grantedAt, guardianName: dataProcessing.guardianName }
+        ? {
+            granted: true,
+            noticeVersion: dataProcessing.noticeVersion,
+            grantedAt: dataProcessing.grantedAt,
+          }
+        : { granted: false },
+      MEDIA_CAPTURE: mediaCapture
+        ? {
+            granted: true,
+            grantedAt: mediaCapture.grantedAt,
+            guardianName: mediaCapture.guardianName,
+          }
         : { granted: false },
     };
   }
@@ -206,6 +357,14 @@ export class UsersService {
     return { revoked: updated.count > 0 };
   }
 
+  async getGpHistory(userId: string) {
+    return this.prisma.gpTransaction.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
   async getNotificationPreferences(userId: string) {
     const rows = await this.prisma.notificationPreference.findMany({
       where: { userId },
@@ -217,10 +376,7 @@ export class UsersService {
     }));
   }
 
-  async updateNotificationPreferences(
-    userId: string,
-    items: unknown,
-  ) {
+  async updateNotificationPreferences(userId: string, items: unknown) {
     if (!Array.isArray(items) || items.length === 0) {
       throw new BadRequestException(
         'Provide an array of { type, enabled } preferences.',

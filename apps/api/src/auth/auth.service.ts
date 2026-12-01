@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OtpService } from './otp.service.js';
 import { TokensService, TokenPair } from './tokens.service.js';
+import { validateUsernameFormat } from './username.js';
 
 const GRACE_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -29,7 +30,7 @@ export class AuthService {
   async verifyOtp(
     phone: string,
     code: string,
-  ): Promise<TokenPair & { isNewUser: boolean }> {
+  ): Promise<TokenPair & { isNewUser: boolean; role: string }> {
     await this.otp.verifyCode(phone, code);
 
     const existing = await this.prisma.user.findUnique({ where: { phone } });
@@ -53,7 +54,35 @@ export class AuthService {
     }
 
     const pair = await this.tokens.issueTokens(user);
-    return { ...pair, isNewUser: existing === null };
+    return { ...pair, isNewUser: existing === null, role: user.role };
+  }
+
+  async checkUsernameAvailability(
+    rawUsername: unknown,
+    excludeUserId?: string,
+  ): Promise<{ available: boolean; normalized?: string; reason?: string }> {
+    const check = validateUsernameFormat(rawUsername);
+    if (!check.valid || !check.normalized) {
+      return { available: false, reason: check.reason };
+    }
+
+    const existing = await this.prisma.user.findFirst({
+      where: {
+        username: { equals: check.normalized, mode: 'insensitive' },
+        ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (existing) {
+      return {
+        available: false,
+        normalized: check.normalized,
+        reason: 'That username is already taken.',
+      };
+    }
+
+    return { available: true, normalized: check.normalized };
   }
 
   async refresh(refreshToken: string): Promise<TokenPair> {
@@ -124,6 +153,31 @@ export class AuthService {
       cohortName: joinCode.cohort.name,
       schoolId: joinCode.cohort.school.id,
       schoolName: joinCode.cohort.school.name,
+    };
+  }
+
+  async selectCohort(
+    userId: string,
+    cohortId: string,
+  ): Promise<JoinCohortResult> {
+    const cohort = await this.prisma.cohort.findFirst({
+      where: { id: cohortId, isActive: true, school: { isActive: true } },
+      include: { school: true },
+    });
+    if (!cohort) {
+      throw new NotFoundException('Cohort not found.');
+    }
+
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { cohortId: cohort.id },
+    });
+
+    return {
+      cohortId: cohort.id,
+      cohortName: cohort.name,
+      schoolId: cohort.school.id,
+      schoolName: cohort.school.name,
     };
   }
 }

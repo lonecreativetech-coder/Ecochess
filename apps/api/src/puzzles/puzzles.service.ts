@@ -4,8 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service.js';
 import { ProgressionService } from '../lessons/progression.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { rankFor } from '../users/ladder.js';
 
 @Injectable()
@@ -37,6 +37,7 @@ export class PuzzlesService {
           title: true,
           difficultyTier: true,
           xpValue: true,
+          isDaily: true,
         },
       }),
       this.prisma.puzzleAttempt.findMany({
@@ -49,8 +50,36 @@ export class PuzzlesService {
     const solvedSet = new Set(solvedAttempts.map((a) => a.puzzleId));
     return puzzles.map((p) => ({
       ...p,
+      epValue: p.xpValue,
       solved: solvedSet.has(p.id),
     }));
+  }
+
+  async getDailyPuzzle(userId: string) {
+    const puzzle = await this.prisma.puzzle.findFirst({
+      where: { isActive: true, isDaily: true },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        id: true,
+        title: true,
+        difficultyTier: true,
+        boardPosition: true,
+        hintText: true,
+        xpValue: true,
+      },
+    });
+    if (!puzzle) return null;
+
+    const solved = await this.prisma.puzzleAttempt.findFirst({
+      where: { userId, puzzleId: puzzle.id, isCorrect: true },
+      select: { id: true },
+    });
+
+    return {
+      ...puzzle,
+      epValue: puzzle.xpValue,
+      solved: Boolean(solved),
+    };
   }
 
   async getPuzzle(puzzleId: string) {
@@ -68,7 +97,7 @@ export class PuzzlesService {
     if (!puzzle) {
       throw new NotFoundException('Puzzle not found.');
     }
-    return puzzle;
+    return { ...puzzle, epValue: puzzle.xpValue };
   }
 
   async attemptPuzzle(userId: string, puzzleId: string, rawMoves: unknown) {
@@ -108,6 +137,7 @@ export class PuzzlesService {
       return {
         correct: false,
         hintText: puzzle.hintText,
+        epAwarded: 0,
         xpAwarded: 0,
       };
     }
@@ -117,7 +147,7 @@ export class PuzzlesService {
         where: { userId, puzzleId, isCorrect: true },
       });
 
-      const xpAwarded = priorSolve ? 0 : puzzle.xpValue;
+      const epAwarded = priorSolve ? 0 : puzzle.xpValue;
 
       await tx.puzzleAttempt.create({
         data: {
@@ -125,21 +155,22 @@ export class PuzzlesService {
           puzzleId,
           moves,
           isCorrect: true,
-          xpAwarded,
+          xpAwarded: epAwarded,
         },
       });
 
-      if (xpAwarded > 0) {
+      if (epAwarded > 0) {
         const progress = await this.progression.awardPoints(
           tx,
           userId,
-          xpAwarded,
+          epAwarded,
           { countForStreak: false },
         );
         return {
           correct: true,
           alreadySolved: false,
-          xpAwarded,
+          epAwarded,
+          xpAwarded: epAwarded,
           progress,
         };
       }
@@ -148,11 +179,16 @@ export class PuzzlesService {
       return {
         correct: true,
         alreadySolved: true,
+        epAwarded: 0,
         xpAwarded: 0,
         progress: {
+          epLifetime: user.lifetimeGreenPoints,
+          epMonthly: user.epMonthly,
+          gpBalance: user.greenPointBalance,
           lifetimeGreenPoints: user.lifetimeGreenPoints,
           greenPointBalance: user.greenPointBalance,
           streakCount: user.streakCount,
+          autoFreezeApplied: false,
           rank: rankFor(user.lifetimeGreenPoints),
           rankedUp: false,
         },

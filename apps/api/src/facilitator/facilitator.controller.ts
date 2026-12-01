@@ -27,6 +27,47 @@ export class FacilitatorController {
     private readonly facilitator: FacilitatorService,
   ) {}
 
+  @Get('dashboard')
+  async dashboard(@CurrentUser() user: AuthenticatedUser) {
+    return ok(await this.facilitator.getDashboard(user.id, user.role));
+  }
+
+  @Get('cohorts/:id/roster')
+  async roster(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') cohortId: string,
+  ) {
+    return ok(
+      await this.facilitator.getCohortRoster(user.id, user.role, cohortId),
+    );
+  }
+
+  @Get('events/:id/attendees')
+  async eventAttendees(@Param('id') eventId: string) {
+    return ok(await this.facilitator.getEventAttendees(eventId));
+  }
+
+  @Post('events/:id/attendance')
+  @HttpCode(200)
+  async markAttendance(
+    @Param('id') eventId: string,
+    @Body() body: { records?: unknown },
+  ) {
+    return ok(
+      await this.facilitator.markEventAttendance(eventId, body?.records),
+    );
+  }
+
+  @Get('preview/lessons')
+  async previewLessons() {
+    return ok(await this.facilitator.previewLessons());
+  }
+
+  @Get('preview/puzzles')
+  async previewPuzzles() {
+    return ok(await this.facilitator.previewPuzzles());
+  }
+
   @Post('join-codes')
   @HttpCode(201)
   async createJoinCode(
