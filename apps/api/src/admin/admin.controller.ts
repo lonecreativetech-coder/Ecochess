@@ -66,7 +66,7 @@ export class AdminController {
   }
 
   @Get('schools/:id/cohorts')
-  @Roles(Role.FACILITATOR, Role.OPERATIONS_ADMIN, Role.PROGRAM_ADMIN)
+  @Roles(Role.OPERATIONS_ADMIN, Role.PROGRAM_ADMIN)
   async listCohorts(@Param('id') schoolId: string) {
     return ok(await this.admin.listCohorts(schoolId));
   }
@@ -89,7 +89,7 @@ export class AdminController {
   // --- Users ---
 
   @Get('users')
-  @Roles(Role.PROGRAM_ADMIN)
+  @Roles(Role.PROGRAM_ADMIN, Role.TECHNICAL_ADMIN)
   async listUsers(
     @Query('role') role?: string,
     @Query('cohort_id') cohortId?: string,
@@ -99,13 +99,13 @@ export class AdminController {
   }
 
   @Patch('users/:id')
-  @Roles(Role.PROGRAM_ADMIN)
+  @Roles(Role.PROGRAM_ADMIN, Role.TECHNICAL_ADMIN)
   async updateUser(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: Record<string, unknown>,
   ) {
-    return ok(await this.admin.updateUser(actor.id, id, body ?? {}));
+    return ok(await this.admin.updateUser(actor.id, actor.role, id, body ?? {}));
   }
 
   @Post('users/:id/anonymize')

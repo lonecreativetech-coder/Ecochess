@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { TokensService } from '../auth/tokens.service.js';
 import {
   AuditAction,
@@ -207,6 +209,7 @@ export class AdminService {
 
   async updateUser(
     actorId: string,
+    actorRole: string,
     targetId: string,
     input: { role?: unknown; cohortId?: unknown; restore?: unknown },
   ) {
@@ -216,8 +219,27 @@ export class AdminService {
     if (!existing) throw new NotFoundException('User not found.');
 
     const data: Record<string, unknown> = {};
-    if (typeof input.role === 'string') {
-      data.role = input.role.trim().toUpperCase() as Role;
+    if (input.role !== undefined) {
+      if (typeof input.role !== 'string') {
+        throw new BadRequestException('Invalid role value.');
+      }
+      const nextRole = input.role.trim().toUpperCase() as Role;
+      if (!Object.values(Role).includes(nextRole)) {
+        throw new BadRequestException('Invalid role value.');
+      }
+      if (actorRole !== Role.TECHNICAL_ADMIN) {
+        if (
+          nextRole === Role.TECHNICAL_ADMIN ||
+          nextRole === Role.PROGRAM_ADMIN ||
+          existing.role === Role.TECHNICAL_ADMIN ||
+          existing.role === Role.PROGRAM_ADMIN
+        ) {
+          throw new ForbiddenException(
+            'Only a TECHNICAL_ADMIN can grant or modify admin privileges.',
+          );
+        }
+      }
+      data.role = nextRole;
     }
     if (input.cohortId !== undefined) {
       data.cohortId =
@@ -225,6 +247,10 @@ export class AdminService {
     }
     if (input.restore === true) {
       data.deletedAt = null;
+    }
+
+    if (Object.keys(data).length === 0) {
+      throw new BadRequestException('Provide at least one field to update.');
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -255,12 +281,19 @@ export class AdminService {
     if (!existing) throw new NotFoundException('User not found.');
 
     const hashedPhone = `anon:${createHash('sha256').update(existing.phone).digest('hex').slice(0, 24)}`;
+    const wasteLogs = await this.prisma.wasteLogEntry.findMany({
+      where: { userId: targetId },
+      select: { photoRef: true },
+    });
 
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: targetId },
         data: {
           name: null,
+          firstName: null,
+          lastName: null,
+          username: null,
           phone: hashedPhone,
           ageBand: null,
           deletedAt: existing.deletedAt ?? new Date(),
@@ -282,6 +315,13 @@ export class AdminService {
         },
       });
     });
+
+    const uploadDir = join(process.cwd(), 'uploads', 'waste-logs');
+    await Promise.all(
+      wasteLogs
+        .filter((w) => w.photoRef.startsWith('/uploads/waste-logs/'))
+        .map((w) => unlink(join(uploadDir, basename(w.photoRef))).catch(() => {})),
+    );
 
     await this.tokens.revokeAllForUser(targetId);
     return { anonymized: true, userId: targetId };

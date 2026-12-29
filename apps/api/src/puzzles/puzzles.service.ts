@@ -4,9 +4,65 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Chess } from 'chess.js';
 import { ProgressionService } from '../lessons/progression.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { rankFor } from '../users/ladder.js';
+
+function playFlexibleMove(chess: Chess, rawMove: string): string | null {
+  const token = rawMove.trim();
+  try {
+    const m = chess.move(token);
+    if (m) return m.san;
+  } catch {
+    // Fallback: coordinate format like "Ra1-a8#" or "e2-e4" or "e7-e8=Q"
+  }
+
+  const coordMatch = token.match(
+    /^[KQRBN]?([a-h][1-8])-([a-h][1-8])(?:=([QRBN]))?[+#]?$/i,
+  );
+  if (!coordMatch) return null;
+
+  const [, from, to, promo] = coordMatch;
+  try {
+    const m = chess.move({
+      from: from.toLowerCase(),
+      to: to.toLowerCase(),
+      ...(promo ? { promotion: promo.toLowerCase() as 'q' | 'r' | 'b' | 'n' } : {}),
+    });
+    return m ? m.san : null;
+  } catch {
+    return null;
+  }
+}
+
+function validatePuzzleMoves(
+  fen: string,
+  expectedMoves: string[],
+  submittedMoves: string[],
+): boolean {
+  if (expectedMoves.length === 0 || submittedMoves.length !== expectedMoves.length) {
+    return false;
+  }
+
+  const expectedGame = new Chess(fen);
+  const expectedSan: string[] = [];
+  for (const m of expectedMoves) {
+    const san = playFlexibleMove(expectedGame, m);
+    if (!san) return false;
+    expectedSan.push(san);
+  }
+
+  const submittedGame = new Chess(fen);
+  const submittedSan: string[] = [];
+  for (const m of submittedMoves) {
+    const san = playFlexibleMove(submittedGame, m);
+    if (!san) return false;
+    submittedSan.push(san);
+  }
+
+  return expectedSan.every((san, idx) => san === submittedSan[idx]);
+}
 
 @Injectable()
 export class PuzzlesService {
@@ -120,9 +176,7 @@ export class PuzzlesService {
     const expected = Array.isArray(puzzle.solution)
       ? puzzle.solution.map((m) => String(m).trim())
       : [];
-    const isCorrect =
-      expected.length === moves.length &&
-      expected.every((m, idx) => m === moves[idx]);
+    const isCorrect = validatePuzzleMoves(puzzle.boardPosition, expected, moves);
 
     if (!isCorrect) {
       await this.prisma.puzzleAttempt.create({
@@ -143,6 +197,10 @@ export class PuzzlesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      }
+
       const priorSolve = await tx.puzzleAttempt.findFirst({
         where: { userId, puzzleId, isCorrect: true },
       });

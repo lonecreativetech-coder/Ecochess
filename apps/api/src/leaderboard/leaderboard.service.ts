@@ -1,8 +1,10 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { watMonthKey } from '../common/time.js';
 import { LeaderboardScope, Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const DEFAULT_MIN_ACTIVE_STUDENTS = 5;
+const LEADERBOARD_CACHE_TTL_MS = 30_000;
 
 function parseScope(raw?: string): LeaderboardScope {
   if (!raw) return LeaderboardScope.INDIVIDUAL;
@@ -27,11 +29,35 @@ function normalizePeriod(raw?: string): string {
 
 @Injectable()
 export class LeaderboardService {
+  private readonly lastCalculatedAt = new Map<string, number>();
+  private readonly inFlightRecalc = new Map<string, Promise<void>>();
+
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  invalidateCache(): void {
+    this.lastCalculatedAt.clear();
+  }
+
+  private async ensureFresh(periodRaw: string): Promise<void> {
+    const period = normalizePeriod(periodRaw);
+    const last = this.lastCalculatedAt.get(period) ?? 0;
+    if (Date.now() - last < LEADERBOARD_CACHE_TTL_MS) {
+      return;
+    }
+
+    let pending = this.inFlightRecalc.get(period);
+    if (!pending) {
+      pending = this.recalculate(period).finally(() => {
+        this.inFlightRecalc.delete(period);
+      });
+      this.inFlightRecalc.set(period, pending);
+    }
+    await pending;
+  }
 
   async recalculate(periodRaw = 'all_time'): Promise<void> {
     const period = normalizePeriod(periodRaw);
-    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const currentMonthKey = watMonthKey(new Date());
 
     const [students, cohorts, schools, minActiveCfg] = await Promise.all([
       this.prisma.user.findMany({
@@ -71,7 +97,11 @@ export class LeaderboardService {
           : 0
         : s.lifetimeGreenPoints;
 
-    const sortedStudents = [...students].sort((a, b) => getEp(b) - getEp(a));
+    const sortedStudents = [...students].sort(
+      (a, b) =>
+        getEp(b) - getEp(a) ||
+        (a.username ?? a.id).localeCompare(b.username ?? b.id),
+    );
 
     const cohortStats = new Map<string, { total: number; active: number }>();
     for (const s of students) {
@@ -105,7 +135,12 @@ export class LeaderboardService {
           activeStudentCount: st.active,
         };
       })
-      .sort((a, b) => b.averageEp - a.averageEp || b.xpTotal - a.xpTotal);
+      .sort(
+        (a, b) =>
+          b.averageEp - a.averageEp ||
+          b.xpTotal - a.xpTotal ||
+          a.entityName.localeCompare(b.entityName),
+      );
 
     const sortedSchools = schools
       .map((s) => {
@@ -120,20 +155,36 @@ export class LeaderboardService {
         };
       })
       .filter((s) => s.activeStudentCount >= minActive)
-      .sort((a, b) => b.averageEp - a.averageEp || b.xpTotal - a.xpTotal);
+      .sort(
+        (a, b) =>
+          b.averageEp - a.averageEp ||
+          b.xpTotal - a.xpTotal ||
+          a.entityName.localeCompare(b.entityName),
+      );
 
-    const rows = [
-      ...sortedStudents.map((s, i) => ({
+    // Dense competition rank (1, 1, 3...) for equal points
+    let prevStudentEp: number | null = null;
+    let prevStudentRank = 1;
+    const studentRows = sortedStudents.map((s, i) => {
+      const ep = getEp(s);
+      const rank = prevStudentEp === ep ? prevStudentRank : i + 1;
+      prevStudentEp = ep;
+      prevStudentRank = rank;
+      return {
         scope: LeaderboardScope.INDIVIDUAL,
         period,
         entityId: s.id,
         entityName: s.username ? `@${s.username}` : `player_${s.id.slice(0, 6)}`,
         avatarId: s.avatarId,
-        xpTotal: getEp(s),
-        averageEp: getEp(s),
+        xpTotal: ep,
+        averageEp: ep,
         activeStudentCount: 1,
-        rank: i + 1,
-      })),
+        rank,
+      };
+    });
+
+    const rows = [
+      ...studentRows,
       ...sortedCohorts.map((c, i) => ({
         scope: LeaderboardScope.COHORT,
         period,
@@ -159,11 +210,17 @@ export class LeaderboardService {
     ];
 
     await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function') {
+        const lockKey = period === 'monthly' ? 910001 : 910002;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey})`;
+      }
       await tx.leaderboardEntry.deleteMany({ where: { period } });
       if (rows.length > 0) {
         await tx.leaderboardEntry.createMany({ data: rows });
       }
     });
+
+    this.lastCalculatedAt.set(period, Date.now());
   }
 
   async getLeaderboard(
@@ -177,13 +234,13 @@ export class LeaderboardService {
     const page = Math.max(1, Number(rawPage) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(rawPageSize) || 25));
 
-    await this.recalculate(period);
+    await this.ensureFresh(period);
 
     const [totalCount, items] = await Promise.all([
       this.prisma.leaderboardEntry.count({ where: { scope, period } }),
       this.prisma.leaderboardEntry.findMany({
         where: { scope, period },
-        orderBy: { rank: 'asc' },
+        orderBy: [{ rank: 'asc' }, { entityName: 'asc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -192,15 +249,26 @@ export class LeaderboardService {
     return {
       items,
       updatedAt: items[0]?.updatedAt ?? null,
-      meta: { page, pageSize, totalCount },
+      meta: {
+        scope,
+        period,
+        page,
+        pageSize,
+        totalCount,
+      },
     };
   }
 
   async getMyRank(userId: string, rawPeriod?: string) {
     const period = normalizePeriod(rawPeriod);
-    await this.recalculate(period);
+    await this.ensureFresh(period);
 
-    const [entry, user] = await Promise.all([
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { cohort: { select: { schoolId: true } } },
+    });
+
+    const [individual, school] = await Promise.all([
       this.prisma.leaderboardEntry.findUnique({
         where: {
           scope_period_entityId: {
@@ -210,27 +278,23 @@ export class LeaderboardService {
           },
         },
       }),
-      this.prisma.user.findUnique({
-        where: { id: userId },
-        include: { cohort: { select: { id: true, schoolId: true } } },
-      }),
+      user?.cohort?.schoolId
+        ? this.prisma.leaderboardEntry.findUnique({
+            where: {
+              scope_period_entityId: {
+                scope: LeaderboardScope.SCHOOL,
+                period,
+                entityId: user.cohort.schoolId,
+              },
+            },
+          })
+        : Promise.resolve(null),
     ]);
 
-    const schoolEntry = user?.cohort?.schoolId
-      ? await this.prisma.leaderboardEntry.findUnique({
-          where: {
-            scope_period_entityId: {
-              scope: LeaderboardScope.SCHOOL,
-              period,
-              entityId: user.cohort.schoolId,
-            },
-          },
-        })
-      : null;
-
     return {
-      individual: entry,
-      school: schoolEntry,
+      period,
+      individual,
+      school,
     };
   }
 }

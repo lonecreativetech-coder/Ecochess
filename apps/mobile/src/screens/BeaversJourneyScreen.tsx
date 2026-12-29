@@ -1,8 +1,8 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { RankBadge } from '../components/RankBadge';
-import { ScreenContainer } from '../components/ScreenContainer';
 import { colors, fonts, radii, shadows, spacing, tierColorMap, typeScale } from '../theme';
 
 const DEFAULT_TIERS = [
@@ -21,8 +21,8 @@ export function BeaversJourneyScreen() {
   const tiers = config?.tierThresholds ?? DEFAULT_TIERS;
 
   return (
-    <ScreenContainer>
-      <Text style={styles.title}>Beaver&apos;s Journey</Text>
+    <AdaptiveScreen>
+      <Text style={styles.title} accessibilityRole="header">Beaver&apos;s Journey</Text>
       <Text style={styles.subtitle}>
         Your lifetime Eco Points (EP): {ep.toLocaleString()} EP. Spending Green Points (GP) never lowers your rank.
       </Text>
@@ -61,7 +61,7 @@ export function BeaversJourneyScreen() {
           );
         })}
       </View>
-    </ScreenContainer>
+    </AdaptiveScreen>
   );
 }
 

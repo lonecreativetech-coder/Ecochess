@@ -250,10 +250,10 @@ async function main(): Promise<void> {
         id: '00000000-0000-0000-0000-000000000301',
         title: 'Find the Knight Fork',
         difficultyTier: 1,
-        boardPosition: '4k3/8/8/8/8/5N2/8/4K2R w - - 0 1',
-        solution: ['Nf3-g5', 'Ng5-f7'],
+        boardPosition: '2r3k1/5p1p/8/3N4/8/8/8/4K3 w - - 0 1',
+        solution: ['Ne7+'],
         hintText:
-          'Look for a square where your knight attacks two targets at once.',
+          'Move your knight from d5 to fork the Black king on g8 and rook on c8.',
         xpValue: 25,
         isDaily: true,
       },
@@ -262,7 +262,7 @@ async function main(): Promise<void> {
         title: 'Back Rank Mate in 1',
         difficultyTier: 2,
         boardPosition: '6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1',
-        solution: ['Ra1-a8#'],
+        solution: ['Ra8#'],
         hintText: 'The black king has no escape squares on the back rank.',
         xpValue: 35,
         isDaily: false,
@@ -271,7 +271,15 @@ async function main(): Promise<void> {
     for (const p of puzzles) {
       await prisma.puzzle.upsert({
         where: { id: p.id },
-        update: { isDaily: p.isDaily },
+        update: {
+          title: p.title,
+          difficultyTier: p.difficultyTier,
+          boardPosition: p.boardPosition,
+          solution: p.solution,
+          hintText: p.hintText,
+          xpValue: p.xpValue,
+          isDaily: p.isDaily,
+        },
         create: p,
       });
     }
@@ -367,7 +375,7 @@ async function main(): Promise<void> {
     for (const b of badges) {
       await prisma.badge.upsert({
         where: { slug: b.slug },
-        update: {},
+        update: { name: b.name, description: b.description },
         create: b,
       });
     }

@@ -43,18 +43,29 @@ export class FacilitatorController {
   }
 
   @Get('events/:id/attendees')
-  async eventAttendees(@Param('id') eventId: string) {
-    return ok(await this.facilitator.getEventAttendees(eventId));
+  async eventAttendees(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') eventId: string,
+  ) {
+    return ok(
+      await this.facilitator.getEventAttendees(user.id, user.role, eventId),
+    );
   }
 
   @Post('events/:id/attendance')
   @HttpCode(200)
   async markAttendance(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') eventId: string,
     @Body() body: { records?: unknown },
   ) {
     return ok(
-      await this.facilitator.markEventAttendance(eventId, body?.records),
+      await this.facilitator.markEventAttendance(
+        user.id,
+        user.role,
+        eventId,
+        body?.records,
+      ),
     );
   }
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   Pressable,
   StyleSheet,
@@ -19,10 +18,11 @@ import Animated, {
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { BeaverAvatar } from '../components/BeaverAvatar';
 import { PillButton } from '../components/PillButton';
 import { ProgressBar } from '../components/ProgressBar';
-import { ScreenContainer } from '../components/ScreenContainer';
+import { useMotionBudget } from '../hooks/useMotionBudget';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface LessonCard {
@@ -81,12 +81,15 @@ export function LessonScreen() {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
   const { user, refreshProfile } = useAuth();
+  const { reduceMotion, maxConfetti } = useMotionBudget();
   const lessonId: string = route.params?.lessonId;
 
   const [lesson, setLesson] = useState<LessonDetail | null>(null);
   const [index, setIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const [answeredCorrectly, setAnsweredCorrectly] = useState<Record<number, boolean>>({});
   const [completing, setCompleting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [celebration, setCelebration] = useState<{
     epAwarded: number;
     streakCount: number;
@@ -105,23 +108,49 @@ export function LessonScreen() {
         const res = await apiRequest<LessonDetail>(`/lessons/${lessonId}`);
         setLesson(res.data);
       } catch {
-        Alert.alert('Error', 'Could not load lesson.');
-        navigation.goBack();
+        setErrorMsg('Could not load lesson. Please go back and try again.');
       }
     })();
   }, [lessonId, navigation]);
 
   if (!lesson) {
     return (
-      <ScreenContainer scroll={false} contentStyle={styles.center}>
-        <ActivityIndicator size="large" color={colors.forestGreen} />
-      </ScreenContainer>
+      <AdaptiveScreen scroll={false} contentStyle={styles.center}>
+        {errorMsg ? (
+          <View style={{ gap: spacing.md, alignItems: 'center' }}>
+            <Text style={styles.retryHint}>{errorMsg}</Text>
+            <PillButton label="Go Back" variant="secondary" onPress={() => navigation.goBack()} />
+          </View>
+        ) : (
+          <ActivityIndicator size="large" color={colors.forestGreen} />
+        )}
+      </AdaptiveScreen>
     );
   }
 
   if (celebration) {
     return (
-      <ScreenContainer scroll={false} contentStyle={styles.celebrationWrap}>
+      <AdaptiveScreen scroll={false} contentStyle={styles.celebrationWrap}>
+        {maxConfetti > 0 && (
+          <View style={styles.confettiRow}>
+            {Array.from({ length: Math.min(maxConfetti, 12) }).map((_, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.confettiDot,
+                  {
+                    backgroundColor:
+                      i % 3 === 0
+                        ? colors.forestGreen
+                        : i % 3 === 1
+                          ? colors.tierDamBuilder
+                          : colors.tierSprout,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        )}
         <BeaverAvatar avatarId={user?.avatarId} size={96} />
         <Text style={styles.celebrationTitle}>
           {celebration.rankedUp
@@ -137,7 +166,7 @@ export function LessonScreen() {
           onPress={() => navigation.goBack()}
           style={{ width: '100%' }}
         />
-      </ScreenContainer>
+      </AdaptiveScreen>
     );
   }
 
@@ -146,17 +175,20 @@ export function LessonScreen() {
   ];
   const current = cards[index];
   const isLast = index === cards.length - 1;
+  const requiresCorrectQuiz =
+    current.type === 'multiple_choice' && !answeredCorrectly[index];
 
   const handleSelectOption = (opt: string) => {
     setSelectedOption(opt);
     const isCorrect = opt === current.answer;
     if (isCorrect) {
+      setAnsweredCorrectly((prev) => ({ ...prev, [index]: true }));
       if (user?.hapticsEnabled && Platform.OS !== 'web') {
         Haptics.notificationAsync(
           Haptics.NotificationFeedbackType.Success,
         ).catch(() => {});
       }
-    } else if (!user?.reduceMotion) {
+    } else if (!reduceMotion) {
       shakeX.value = withSequence(
         withTiming(-8, { duration: 60 }),
         withTiming(8, { duration: 60 }),
@@ -193,22 +225,33 @@ export function LessonScreen() {
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Could not complete.';
-      Alert.alert('Error', msg);
+      setErrorMsg(msg);
     } finally {
       setCompleting(false);
     }
   };
 
   return (
-    <ScreenContainer scroll={false} contentStyle={styles.container}>
+    <AdaptiveScreen scroll contentStyle={styles.container}>
       <View style={styles.top}>
         <Text style={styles.progress}>
           Card {index + 1} of {cards.length}
         </Text>
         <ProgressBar
           progress={(index + 1) / cards.length}
-          reduceMotion={user?.reduceMotion === true}
+          reduceMotion={reduceMotion}
         />
+        <View style={styles.damRow}>
+          {cards.map((_, idx) => (
+            <View
+              key={idx}
+              style={[
+                styles.damStick,
+                idx <= index && styles.damStickPlaced,
+              ]}
+            />
+          ))}
+        </View>
         <Text style={styles.title}>{lesson.title}</Text>
       </View>
 
@@ -244,6 +287,11 @@ export function LessonScreen() {
                 Not quite — try another answer!
               </Text>
             )}
+            {answeredCorrectly[index] && (
+              <Text style={styles.correctHint}>
+                Correct! You can continue to the next card.
+              </Text>
+            )}
           </>
         ) : (
           <>
@@ -253,6 +301,10 @@ export function LessonScreen() {
         )}
       </Animated.View>
 
+      {errorMsg && (
+        <Text style={[styles.retryHint, { textAlign: 'center' }]}>{errorMsg}</Text>
+      )}
+
       <View style={styles.navRow}>
         <PillButton
           label="← Back"
@@ -260,6 +312,7 @@ export function LessonScreen() {
           disabled={index === 0}
           onPress={() => {
             setSelectedOption(null);
+            setErrorMsg(null);
             setIndex((i) => Math.max(0, i - 1));
           }}
         />
@@ -268,20 +321,23 @@ export function LessonScreen() {
             <PillButton
               label="Complete Lesson ✓"
               loading={completing}
+              disabled={requiresCorrectQuiz}
               onPress={handleComplete}
             />
           ) : (
             <PillButton
               label="Next →"
+              disabled={requiresCorrectQuiz}
               onPress={() => {
                 setSelectedOption(null);
+                setErrorMsg(null);
                 setIndex((i) => i + 1);
               }}
             />
           )}
         </View>
       </View>
-    </ScreenContainer>
+    </AdaptiveScreen>
   );
 }
 
@@ -356,5 +412,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.error,
   },
+  correctHint: {
+    marginTop: spacing.md,
+    fontFamily: fonts.button,
+    fontSize: 13,
+    color: colors.success,
+  },
   navRow: { flexDirection: 'row', gap: spacing.md },
+  damRow: {
+    flexDirection: 'row',
+    gap: 4,
+    alignItems: 'center',
+  },
+  damStick: {
+    flex: 1,
+    height: 6,
+    borderRadius: radii.pill,
+    backgroundColor: colors.hairline,
+  },
+  damStickPlaced: {
+    backgroundColor: colors.tierDamBuilder,
+  },
+  confettiRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  confettiDot: {
+    width: 10,
+    height: 10,
+    borderRadius: radii.pill,
+  },
 });

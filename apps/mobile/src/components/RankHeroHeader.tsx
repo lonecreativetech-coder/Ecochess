@@ -1,9 +1,16 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import type { AppConfigData, UserProfile } from '../auth/AuthContext';
+import { useMotionBudget } from '../hooks/useMotionBudget';
 import { colors, fonts, radii, spacing, tierColorMap } from '../theme';
+import { RANK_RIPPLE_DURATION_MS } from '../utils/motionPresets';
 import { BeaverAvatar } from './BeaverAvatar';
 import { ProgressBar } from './ProgressBar';
 
@@ -30,8 +37,27 @@ export function RankHeroHeader({
   onPressJourney,
 }: RankHeroHeaderProps) {
   const tier = user.rank?.tier ?? 1;
-  const [startColor, endColor] = TIER_GRADIENTS[tier] ?? TIER_GRADIENTS[1];
   const tierInfo = tierColorMap[tier] ?? tierColorMap[1];
+  const [startColor, endColor] = tierInfo.gradient;
+  const { reduceMotion } = useMotionBudget();
+  const prevTierRef = useRef(tier);
+  const rippleScale = useSharedValue(0.3);
+  const rippleOpacity = useSharedValue(0);
+
+  useEffect(() => {
+    if (tier > prevTierRef.current && !reduceMotion) {
+      rippleScale.value = 0.3;
+      rippleOpacity.value = 0.35;
+      rippleScale.value = withTiming(2.4, { duration: RANK_RIPPLE_DURATION_MS });
+      rippleOpacity.value = withTiming(0, { duration: RANK_RIPPLE_DURATION_MS });
+    }
+    prevTierRef.current = tier;
+  }, [tier, reduceMotion, rippleScale, rippleOpacity]);
+
+  const rippleStyle = useAnimatedStyle(() => ({
+    opacity: rippleOpacity.value,
+    transform: [{ scale: rippleScale.value }],
+  }));
 
   const thresholds = config?.tierThresholds;
   const currentStep = thresholds?.find((t) => t.tier === tier);
@@ -77,6 +103,10 @@ export function RankHeroHeader({
         <Rect x="56" y="12" width="22" height="22" fill="#FFFFFF" opacity="0.06" />
         <Rect x="34" y="34" width="22" height="22" fill="#FFFFFF" opacity="0.06" />
         <Rect x="78" y="34" width="22" height="22" fill="#FFFFFF" opacity="0.06" />
+        {/* Contrast scrim for lighter Tier 1 / Tier 3 gradients */}
+        {(tier === 1 || tier === 3) && (
+          <Rect x="0" y="0" width="100%" height="100%" fill="#0F2A1A" opacity="0.22" />
+        )}
       </Svg>
 
       <View style={styles.topRow}>
@@ -88,6 +118,7 @@ export function RankHeroHeader({
             onPress={onPressJourney}
             style={styles.journeyPill}
             accessibilityRole="button"
+            accessibilityLabel={`Beaver's Journey, current rank ${user.rank?.name ?? tierInfo.name}`}
           >
             <Ionicons name="shield-checkmark" size={14} color={colors.white} />
             <Text style={styles.journeyText}>
@@ -129,7 +160,7 @@ export function RankHeroHeader({
           color={colors.white}
           trackColor="rgba(255,255,255,0.28)"
           height={8}
-          reduceMotion={user.reduceMotion === true}
+          reduceMotion={reduceMotion}
         />
         <Text style={styles.progressCaption}>
           {nextMin !== null
@@ -137,6 +168,7 @@ export function RankHeroHeader({
             : 'Top tier reached — Ocean Guardian!'}
         </Text>
       </View>
+      <Animated.View pointerEvents="none" style={[styles.rippleRing, rippleStyle]} />
     </View>
   );
 }
@@ -147,6 +179,15 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     overflow: 'hidden',
     gap: spacing.md,
+  },
+  rippleRing: {
+    position: 'absolute',
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: 'rgba(255,255,255,0.45)',
+    alignSelf: 'center',
+    top: 20,
   },
   topRow: {
     flexDirection: 'row',

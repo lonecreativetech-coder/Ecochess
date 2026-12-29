@@ -10,11 +10,14 @@ import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
+import { BeaverAvatar } from '../components/BeaverAvatar';
 import { PillButton } from '../components/PillButton';
 import { RankHeroHeader } from '../components/RankHeroHeader';
-import { ScreenContainer } from '../components/ScreenContainer';
 import { EmptyState, ErrorState, SkeletonCard } from '../components/StateViews';
 import { StatusChip } from '../components/StatusChip';
+import { TwoPane } from '../components/TwoPane';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface LessonSummary {
@@ -58,6 +61,7 @@ interface EventSummary {
 export function HomeScreen() {
   const { user, config, refreshProfile } = useAuth();
   const navigation = useNavigation<any>();
+  const layout = useAdaptiveLayout();
   const [subTab, setSubTab] = useState<'today' | 'announcements'>('today');
   const [lessons, setLessons] = useState<LessonSummary[]>([]);
   const [dailyPuzzle, setDailyPuzzle] = useState<DailyPuzzle | null>(null);
@@ -138,8 +142,8 @@ export function HomeScreen() {
     new Date(user.lastAutoFreezeDate).toDateString() ===
       new Date().toDateString();
 
-  return (
-    <ScreenContainer refreshing={refreshing} onRefresh={onRefresh}>
+  const leftPane = (
+    <View style={{ gap: spacing.lg }}>
       <RankHeroHeader
         user={user}
         config={config}
@@ -156,8 +160,26 @@ export function HomeScreen() {
         </View>
       )}
 
+      {layout.canTwoPane && (
+        <View style={styles.companionCard}>
+          <BeaverAvatar avatarId={user.avatarId} size={56} />
+          <View style={styles.cardInfo}>
+            <Text style={styles.cardTitle}>Eco-Beaver Companion</Text>
+            <Text style={styles.cardBody}>
+              Solve a puzzle or log sachets to keep your Beaver&apos;s Journey climbing.
+            </Text>
+          </View>
+        </View>
+      )}
+    </View>
+  );
+
+  const rightPane = (
+    <View style={{ gap: spacing.lg }}>
       <View style={styles.segmented}>
         <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: subTab === 'today' }}
           style={[styles.segBtn, subTab === 'today' && styles.segBtnActive]}
           onPress={() => setSubTab('today')}
         >
@@ -168,6 +190,13 @@ export function HomeScreen() {
           </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: subTab === 'announcements' }}
+          accessibilityLabel={
+            unreadCount > 0
+              ? `Announcements, ${unreadCount} unread`
+              : 'Announcements'
+          }
           style={[
             styles.segBtn,
             subTab === 'announcements' && styles.segBtnActive,
@@ -384,6 +413,23 @@ export function HomeScreen() {
             </Pressable>
           )}
         </>
+      ) : layout.canTwoPane && selectedAnn ? (
+        <View style={styles.card}>
+          <View style={styles.annHeader}>
+            <StatusChip
+              label={selectedAnn.type}
+              tone={selectedAnn.type === 'URGENT' ? 'pending' : 'neutral'}
+            />
+            <Pressable
+              onPress={() => setSelectedAnn(null)}
+              style={{ minHeight: layout.minTarget, justifyContent: 'center' }}
+            >
+              <Text style={styles.playLink}>← Back to list</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.modalTitle}>{selectedAnn.title}</Text>
+          <Text style={styles.cardBody}>{selectedAnn.body}</Text>
+        </View>
       ) : (
         <View style={{ gap: spacing.md }}>
           {announcements.length === 0 ? (
@@ -416,7 +462,7 @@ export function HomeScreen() {
       )}
 
       <Modal
-        visible={selectedAnn !== null}
+        visible={!layout.canTwoPane && selectedAnn !== null}
         animationType="slide"
         transparent
         onRequestClose={() => setSelectedAnn(null)}
@@ -430,11 +476,25 @@ export function HomeScreen() {
           </View>
         </View>
       </Modal>
-    </ScreenContainer>
+    </View>
+  );
+
+  return (
+    <AdaptiveScreen refreshing={refreshing} onRefresh={onRefresh}>
+      <TwoPane ratio="44-56" left={leftPane} right={rightPane} />
+    </AdaptiveScreen>
   );
 }
 
 const styles = StyleSheet.create({
+  companionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: colors.lightGreenTint,
+    borderRadius: radii.card,
+    padding: spacing.lg,
+  },
   freezeBanner: {
     flexDirection: 'row',
     alignItems: 'center',

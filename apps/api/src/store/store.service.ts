@@ -4,33 +4,36 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { StreakFreezeStatus } from '../generated/prisma/client.js';
+import {
+  GpTransactionType,
+  StreakFreezeStatus,
+} from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-const DEFAULT_FREEZE_COST = 50;
-const DEFAULT_MAX_FREEZES = 2;
+const DEFAULT_COST_GP = 50;
+const DEFAULT_MAX_HELD = 2;
 const FREEZE_SHELF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class StoreService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  private async getFreezeConfig(): Promise<{ cost: number; maxHeld: number }> {
+  private async getFreezeConfig() {
     const [costCfg, maxCfg] = await Promise.all([
       this.prisma.appConfig.findUnique({ where: { key: 'streak_freeze_cost' } }),
       this.prisma.appConfig.findUnique({ where: { key: 'streak_freeze_max' } }),
     ]);
 
-    const cost =
-      typeof costCfg?.value === 'number' && costCfg.value > 0
-        ? costCfg.value
-        : DEFAULT_FREEZE_COST;
-    const maxHeld =
-      typeof maxCfg?.value === 'number' && maxCfg.value > 0
-        ? maxCfg.value
-        : DEFAULT_MAX_FREEZES;
-
-    return { cost, maxHeld };
+    return {
+      cost:
+        typeof costCfg?.value === 'number' && costCfg.value > 0
+          ? costCfg.value
+          : DEFAULT_COST_GP,
+      maxHeld:
+        typeof maxCfg?.value === 'number' && maxCfg.value > 0
+          ? maxCfg.value
+          : DEFAULT_MAX_HELD,
+    };
   }
 
   async buyStreakFreeze(userId: string) {
@@ -38,6 +41,10 @@ export class StoreService {
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      }
+
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user || user.deletedAt !== null) {
         throw new NotFoundException();
@@ -58,17 +65,21 @@ export class StoreService {
         });
       }
 
-      if (user.greenPointBalance < cost) {
+      const debited = await tx.user.updateMany({
+        where: {
+          id: userId,
+          deletedAt: null,
+          greenPointBalance: { gte: cost },
+        },
+        data: { greenPointBalance: { decrement: cost } },
+      });
+
+      if (debited.count === 0) {
         throw new BadRequestException({
           code: 'INSUFFICIENT_GREEN_POINTS',
           message: `You need ${cost} Green Points to buy a streak freeze.`,
         });
       }
-
-      const updatedUser = await tx.user.update({
-        where: { id: userId },
-        data: { greenPointBalance: { decrement: cost } },
-      });
 
       const freeze = await tx.streakFreeze.create({
         data: {
@@ -79,9 +90,24 @@ export class StoreService {
         },
       });
 
+      await tx.gpTransaction.create({
+        data: {
+          userId,
+          amount: -cost,
+          type: GpTransactionType.STREAK_FREEZE_SPEND,
+          description: 'Purchased Streak Freeze',
+          referenceId: freeze.id,
+        },
+      });
+
+      const refreshed = await tx.user.findUnique({
+        where: { id: userId },
+        select: { greenPointBalance: true },
+      });
+
       return {
         freeze,
-        greenPointBalance: updatedUser.greenPointBalance,
+        greenPointBalance: refreshed?.greenPointBalance ?? 0,
       };
     });
   }

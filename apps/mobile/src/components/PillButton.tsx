@@ -8,7 +8,16 @@ import {
   type ViewStyle,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { colors, minTapTarget, radii, spacing, typeScale } from '../theme';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withSpring,
+} from 'react-native-reanimated';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
+import { useMotionBudget } from '../hooks/useMotionBudget';
+import { colors, radii, spacing, typeScale } from '../theme';
+import { PLAYFUL_SPRING } from '../utils/motionPresets';
 
 interface PillButtonProps {
   label: string;
@@ -29,6 +38,27 @@ export function PillButton({
   haptic = true,
   style,
 }: PillButtonProps) {
+  const layout = useAdaptiveLayout();
+  const { reduceMotion } = useMotionBudget();
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  const handlePressIn = () => {
+    if (reduceMotion || disabled || loading) return;
+    scale.value = withSpring(0.94, PLAYFUL_SPRING);
+  };
+
+  const handlePressOut = () => {
+    if (reduceMotion || disabled || loading) return;
+    scale.value = withSequence(
+      withSpring(1.03, PLAYFUL_SPRING),
+      withSpring(1.0, PLAYFUL_SPRING),
+    );
+  };
+
   const handlePress = () => {
     if (haptic && Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -37,19 +67,23 @@ export function PillButton({
   };
 
   return (
-    <Pressable
-      onPress={handlePress}
-      disabled={disabled || loading}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => [
-        styles.base,
-        styles[variant],
-        (disabled || loading) && styles.disabled,
-        pressed && !disabled && styles.pressed,
-        style,
-      ]}
-    >
+    <Animated.View style={animatedStyle}>
+      <Pressable
+        onPress={handlePress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        disabled={disabled || loading}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        style={({ pressed }) => [
+          styles.base,
+          { minHeight: layout.primaryTarget },
+          styles[variant],
+          (disabled || loading) && styles.disabled,
+          pressed && !disabled && styles.pressed,
+          style,
+        ]}
+      >
       {loading ? (
         <ActivityIndicator
           color={variant === 'primary' || variant === 'danger' ? colors.white : colors.forestGreen}
@@ -65,13 +99,13 @@ export function PillButton({
           {label}
         </Text>
       )}
-    </Pressable>
+      </Pressable>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   base: {
-    minHeight: minTapTarget + 4,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.xl,
     paddingVertical: spacing.md,

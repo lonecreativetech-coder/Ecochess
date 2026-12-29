@@ -167,6 +167,7 @@ model User {
   hapticsEnabled          Boolean                  @default(true)
   reduceMotion            Boolean?
   soundEnabled            Boolean                  @default(true)
+  funLevel                String?
   role                    Role                     @default(STUDENT)
   cohortId                String?
   cohort                  Cohort?                  @relation(fields: [cohortId], references: [id])
@@ -206,6 +207,7 @@ model OtpCode {
   id         String     @id @default(uuid())
   identifier String
   channel    OtpChannel @default(PHONE)
+  purpose    String     @default("LOGIN")
   codeHash   String
   expiresAt  DateTime
   attempts   Int        @default(0)
@@ -379,6 +381,8 @@ model EventTarget {
   cohort   Cohort? @relation(fields: [cohortId], references: [id], onDelete: Cascade)
 
   @@index([eventId])
+  @@index([schoolId])
+  @@index([cohortId])
 }
 
 model EventRegistration {

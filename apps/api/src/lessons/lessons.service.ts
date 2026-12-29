@@ -155,6 +155,16 @@ export class LessonsService {
     if (!Array.isArray(rawCompletions)) {
       throw new BadRequestException('completions must be an array.');
     }
+    if (rawCompletions.length > 50) {
+      throw new BadRequestException('At most 50 offline completions can be synced at once.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { createdAt: true },
+    });
+    const minTs = user?.createdAt.getTime() ?? 0;
+    const nowTs = Date.now();
 
     const accepted: string[] = [];
     const rejected: Array<{ lessonId: string; reason: string }> = [];
@@ -171,16 +181,22 @@ export class LessonsService {
       const parsedDate =
         typeof rec.completedAt === 'string'
           ? new Date(rec.completedAt)
-          : new Date();
-      const validDate = Number.isNaN(parsedDate.getTime())
-        ? new Date()
-        : parsedDate;
+          : new Date(nowTs);
+      const rawTs = Number.isNaN(parsedDate.getTime())
+        ? nowTs
+        : parsedDate.getTime();
+      const clampedTs = Math.min(nowTs, Math.max(minTs, rawTs));
+      const validDate = new Date(clampedTs);
 
       try {
         await this.completeLesson(userId, rec.lessonId, validDate);
         accepted.push(rec.lessonId);
-      } catch {
-        rejected.push({ lessonId: rec.lessonId, reason: 'lesson_not_found' });
+      } catch (err) {
+        const reason =
+          err instanceof Error && err.message
+            ? err.message
+            : 'lesson_not_found';
+        rejected.push({ lessonId: rec.lessonId, reason });
       }
     }
 

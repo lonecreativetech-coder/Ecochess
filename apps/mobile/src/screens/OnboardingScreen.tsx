@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Platform,
   Pressable,
   StyleSheet,
@@ -11,11 +10,13 @@ import {
 import * as SecureStore from 'expo-secure-store';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { AVATAR_IDS, BeaverAvatar } from '../components/BeaverAvatar';
 import { PillButton } from '../components/PillButton';
 import { PrivacyNoticeModal } from '../components/PrivacyNoticeModal';
 import { ProgressBar } from '../components/ProgressBar';
-import { ScreenContainer } from '../components/ScreenContainer';
+import { TwoPane } from '../components/TwoPane';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 const DRAFT_KEY = 'ecochess_onboarding_draft';
@@ -94,8 +95,16 @@ export function OnboardingScreen({
   onStartStarterPuzzle?: () => void;
 }) {
   const { user, config, consent, refreshProfile } = useAuth();
-  const [step, setStep] = useState(2);
+  const layout = useAdaptiveLayout();
+  const isReconsentOnly = Boolean(
+    user?.firstName &&
+      user?.username &&
+      user?.cohortId &&
+      (!consent?.accepted || consent?.needsReconsent),
+  );
+  const [step, setStep] = useState(isReconsentOnly ? 5 : 2);
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [firstName, setFirstName] = useState(user?.firstName ?? '');
   const [lastName, setLastName] = useState(user?.lastName ?? '');
@@ -189,11 +198,12 @@ export function OnboardingScreen({
   }, [step, username]);
 
   const saveAndNext = async () => {
+    setErrorMsg(null);
     setBusy(true);
     try {
       if (step === 2) {
         if (!firstName.trim() || !lastName.trim()) {
-          Alert.alert('Name required', 'Enter both your first and last name.');
+          setErrorMsg('Enter both your first and last name.');
           return;
         }
         await apiRequest('/users/me', {
@@ -203,10 +213,7 @@ export function OnboardingScreen({
         setStep(3);
       } else if (step === 3) {
         if (!usernameStatus.available) {
-          Alert.alert(
-            'Choose a username',
-            usernameStatus.reason ?? 'Pick an available username.',
-          );
+          setErrorMsg(usernameStatus.reason ?? 'Pick an available username.');
           return;
         }
         await apiRequest('/users/me', {
@@ -222,10 +229,7 @@ export function OnboardingScreen({
         setStep(5);
       } else if (step === 5) {
         if (!agreed) {
-          Alert.alert(
-            'Consent required',
-            'Tick "I have read and agree" to continue.',
-          );
+          setErrorMsg('Tick "I have read and agree" to continue.');
           return;
         }
         await apiRequest('/users/me/consent', {
@@ -236,6 +240,11 @@ export function OnboardingScreen({
             ageBand,
           },
         });
+        if (isReconsentOnly) {
+          await clearDraft();
+          await refreshProfile();
+          return;
+        }
         setStep(user?.cohortId ? 7 : 6);
       } else if (step === 6) {
         if (!user?.cohortId) {
@@ -250,8 +259,7 @@ export function OnboardingScreen({
               body: { cohortId: selectedCohortId },
             });
           } else {
-            Alert.alert(
-              'School required',
+            setErrorMsg(
               'Enter your facilitator join code or pick a school cohort below.',
             );
             return;
@@ -289,19 +297,23 @@ export function OnboardingScreen({
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Something went wrong.';
-      Alert.alert('Error', msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <ScreenContainer>
+  const guideBlock = (
+    <View style={layout.canTwoPane ? styles.guideCard : styles.compactHeader}>
       <View style={styles.topBar}>
         <Pressable
           onPress={() => setStep((s) => Math.max(2, s - 1))}
           disabled={step <= 2}
-          style={[styles.backBtn, step <= 2 && { opacity: 0.3 }]}
+          style={[
+            styles.backBtn,
+            { minHeight: layout.minTarget },
+            step <= 2 && { opacity: 0.3 },
+          ]}
         >
           <Text style={styles.backText}>← Back</Text>
         </Pressable>
@@ -310,6 +322,44 @@ export function OnboardingScreen({
 
       <ProgressBar progress={step / 11} />
 
+      {errorMsg && (
+        <View
+          style={{
+            backgroundColor: colors.dangerLight,
+            borderColor: colors.error,
+            borderWidth: 1,
+            borderRadius: radii.md,
+            padding: spacing.sm,
+            marginTop: spacing.xs,
+          }}
+          accessibilityRole="alert"
+        >
+          <Text
+            style={{
+              ...typeScale.caption,
+              color: colors.error,
+              fontFamily: fonts.bodyMedium,
+            }}
+          >
+            {errorMsg}
+          </Text>
+        </View>
+      )}
+
+      {layout.canTwoPane && (
+        <View style={styles.guideBeaver}>
+          <BeaverAvatar avatarId={avatarId} size={84} />
+          <Text style={styles.guideTitle}>Eco-Beaver Guide</Text>
+          <Text style={styles.helper}>
+            One quick question at a time. You can skip optional steps and finish them later in Profile.
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+
+  const questionBlock = (
+    <View style={{ gap: spacing.lg }}>
       <View style={styles.card}>
         {step === 2 && (
           <>
@@ -617,11 +667,36 @@ export function OnboardingScreen({
         noticeVersion={config?.noticeVersion ?? '1.0'}
         onClose={() => setShowPrivacyModal(false)}
       />
-    </ScreenContainer>
+    </View>
+  );
+
+  return (
+    <AdaptiveScreen keyboardAvoiding>
+      <TwoPane ratio="44-56" left={guideBlock} right={questionBlock} />
+    </AdaptiveScreen>
   );
 }
 
 const styles = StyleSheet.create({
+  compactHeader: {
+    gap: spacing.md,
+  },
+  guideCard: {
+    backgroundColor: colors.white,
+    borderRadius: radii.card,
+    padding: spacing.xl,
+    gap: spacing.lg,
+    ...shadows.card,
+  },
+  guideBeaver: {
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingTop: spacing.md,
+  },
+  guideTitle: {
+    ...typeScale.cardTitle,
+    color: colors.deepGreen,
+  },
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',

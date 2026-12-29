@@ -9,6 +9,7 @@ import { AuthService } from '../auth/auth.service.js';
 import { OtpService } from '../auth/otp.service.js';
 import { normalizePhone } from '../auth/phone.js';
 import { TokensService } from '../auth/tokens.service.js';
+import { watMonthKey } from '../common/time.js';
 import {
   ConsentCaptureMethod,
   ConsentType,
@@ -38,6 +39,20 @@ const ALL_NOTIFICATION_TYPES: NotificationType[] = [
   NotificationType.BADGE_EARNED,
 ];
 
+export type FunLevel = 'playful' | 'calm';
+
+export function defaultFunLevelForAgeBand(ageBand?: string | null): FunLevel {
+  if (
+    ageBand === '15_17' ||
+    ageBand === '18_PLUS' ||
+    ageBand === '15-17' ||
+    ageBand === '18+'
+  ) {
+    return 'calm';
+  }
+  return 'playful';
+}
+
 export interface UserProfileResponse {
   id: string;
   firstName: string | null;
@@ -54,6 +69,7 @@ export interface UserProfileResponse {
   hapticsEnabled: boolean;
   reduceMotion: boolean | null;
   soundEnabled: boolean;
+  funLevel: FunLevel;
   role: string;
   cohortId: string | null;
   epLifetime: number;
@@ -92,7 +108,7 @@ export class UsersService {
       throw new NotFoundException();
     }
 
-    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const currentMonthKey = watMonthKey(new Date());
     const epMonthly =
       user.epMonthKey === currentMonthKey ? user.epMonthly : 0;
 
@@ -112,6 +128,10 @@ export class UsersService {
       hapticsEnabled: user.hapticsEnabled,
       reduceMotion: user.reduceMotion,
       soundEnabled: user.soundEnabled,
+      funLevel:
+        user.funLevel === 'calm' || user.funLevel === 'playful'
+          ? user.funLevel
+          : defaultFunLevelForAgeBand(user.ageBand),
       role: user.role,
       cohortId: user.cohortId,
       epLifetime: user.lifetimeGreenPoints,
@@ -225,6 +245,15 @@ export class UsersService {
     }
     if (typeof input.soundEnabled === 'boolean') {
       data.soundEnabled = input.soundEnabled;
+    }
+    const rawFunLevel = input.funLevel ?? input.fun_level;
+    if (rawFunLevel !== undefined) {
+      if (rawFunLevel !== 'playful' && rawFunLevel !== 'calm') {
+        throw new BadRequestException(
+          'fun_level must be "playful" or "calm".',
+        );
+      }
+      data.funLevel = rawFunLevel;
     }
 
     if (Object.keys(data).length === 0) {
@@ -421,7 +450,7 @@ export class UsersService {
       throw new NotFoundException();
     }
 
-    await this.otp.verifyCode(user.phone, code);
+    await this.otp.verifyCode(user.phone, code, undefined, 'DELETE_ACCOUNT');
 
     const deletedAt = new Date();
     await this.prisma.user.update({

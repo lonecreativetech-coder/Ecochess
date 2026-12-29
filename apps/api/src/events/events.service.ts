@@ -1,10 +1,12 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { normalizePhone } from '../auth/phone.js';
 import {
   EventRegistrationStatus,
   EventType,
@@ -87,33 +89,62 @@ export class EventsService {
     });
   }
 
+  private async getStudentTargetContext(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { cohort: { select: { id: true, schoolId: true } } },
+    });
+    return {
+      user,
+      cohortId: user?.cohort?.id ?? null,
+      schoolId: user?.cohort?.schoolId ?? null,
+    };
+  }
+
+  private async assertEventAccessibleToStudent(
+    userId: string,
+    eventId: string,
+  ) {
+    const { user, cohortId, schoolId } = await this.getStudentTargetContext(userId);
+    const event = await this.prisma.event.findFirst({
+      where: {
+        id: eventId,
+        isActive: true,
+        OR: [
+          { targetAll: true },
+          ...(cohortId ? [{ targets: { some: { cohortId } } }] : []),
+          ...(schoolId ? [{ targets: { some: { schoolId } } }] : []),
+        ],
+      },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        type: true,
+        date: true,
+        venue: true,
+        maxCapacity: true,
+        currentRegistrations: true,
+        registrationDeadline: true,
+        requiresCode: true,
+        formSchema: true,
+        gpReward: true,
+        epReward: true,
+      },
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found.');
+    }
+    return { user, event };
+  }
+
   async getOne(userId: string, eventId: string) {
-    const [event, reg] = await Promise.all([
-      this.prisma.event.findFirst({
-        where: { id: eventId, isActive: true },
-        select: {
-          id: true,
-          title: true,
-          description: true,
-          type: true,
-          date: true,
-          venue: true,
-          maxCapacity: true,
-          currentRegistrations: true,
-          registrationDeadline: true,
-          requiresCode: true,
-          formSchema: true,
-          gpReward: true,
-          epReward: true,
-        },
-      }),
+    const [{ event }, reg] = await Promise.all([
+      this.assertEventAccessibleToStudent(userId, eventId),
       this.prisma.eventRegistration.findUnique({
         where: { userId_eventId: { userId, eventId } },
       }),
     ]);
-    if (!event) {
-      throw new NotFoundException('Event not found.');
-    }
     return {
       ...event,
       registered:
@@ -135,17 +166,74 @@ export class EventsService {
       answers?: unknown;
     } = {},
   ) {
+    const { user, cohortId, schoolId } = await this.getStudentTargetContext(userId);
+    if (!user || user.deletedAt !== null) {
+      throw new NotFoundException('User not found.');
+    }
+
+    const isMinor = user.ageBand !== '18_PLUS';
+    const emergencyName =
+      typeof input.emergencyContactName === 'string'
+        ? input.emergencyContactName.trim()
+        : '';
+    const rawEmergencyPhone =
+      typeof input.emergencyContactPhone === 'string'
+        ? input.emergencyContactPhone.trim()
+        : '';
+    const emergencyPhone = rawEmergencyPhone
+      ? normalizePhone(rawEmergencyPhone)
+      : null;
+
+    let contactPhone: string | null = null;
+    if (
+      typeof input.contactPhone === 'string' &&
+      input.contactPhone.trim().length > 0
+    ) {
+      contactPhone = normalizePhone(input.contactPhone);
+      if (!contactPhone) {
+        throw new BadRequestException('Enter a valid contact phone number.');
+      }
+    }
+
+    if (isMinor) {
+      if (input.guardianTermsAccepted !== true) {
+        throw new BadRequestException({
+          code: 'GUARDIAN_CONSENT_REQUIRED',
+          message:
+            'Parent/guardian consent is required for participants under 18.',
+        });
+      }
+      if (!emergencyName || !emergencyPhone) {
+        throw new BadRequestException({
+          code: 'EMERGENCY_CONTACT_REQUIRED',
+          message:
+            'Emergency contact name and valid phone number are required for participants under 18.',
+        });
+      }
+    } else if (rawEmergencyPhone && !emergencyPhone) {
+      throw new BadRequestException('Enter a valid emergency contact phone.');
+    }
+
     return this.prisma.$transaction(async (tx) => {
       const event = await tx.event.findFirst({
-        where: { id: eventId, isActive: true },
+        where: {
+          id: eventId,
+          isActive: true,
+          OR: [
+            { targetAll: true },
+            ...(cohortId ? [{ targets: { some: { cohortId } } }] : []),
+            ...(schoolId ? [{ targets: { some: { schoolId } } }] : []),
+          ],
+        },
       });
       if (!event) {
         throw new NotFoundException('Event not found.');
       }
 
       if (
-        event.registrationDeadline &&
-        event.registrationDeadline.getTime() < Date.now()
+        (event.registrationDeadline &&
+          event.registrationDeadline.getTime() < Date.now()) ||
+        (!event.registrationDeadline && event.date.getTime() < Date.now())
       ) {
         throw new ConflictException({
           code: 'REGISTRATION_CLOSED',
@@ -179,13 +267,24 @@ export class EventsService {
         });
       }
 
-      if (
-        event.maxCapacity !== null &&
-        event.currentRegistrations >= event.maxCapacity
-      ) {
-        throw new ConflictException({
-          code: 'EVENT_FULL',
-          message: 'This event has reached capacity.',
+      if (event.maxCapacity !== null) {
+        const reserved = await tx.event.updateMany({
+          where: {
+            id: eventId,
+            currentRegistrations: { lt: event.maxCapacity },
+          },
+          data: { currentRegistrations: { increment: 1 } },
+        });
+        if (reserved.count === 0) {
+          throw new ConflictException({
+            code: 'EVENT_FULL',
+            message: 'This event has reached capacity.',
+          });
+        }
+      } else {
+        await tx.event.update({
+          where: { id: eventId },
+          data: { currentRegistrations: { increment: 1 } },
         });
       }
 
@@ -195,43 +294,20 @@ export class EventsService {
           userId,
           eventId,
           status: EventRegistrationStatus.REGISTERED,
-          contactPhone:
-            typeof input.contactPhone === 'string'
-              ? input.contactPhone.trim()
-              : null,
-          emergencyContactName:
-            typeof input.emergencyContactName === 'string'
-              ? input.emergencyContactName.trim()
-              : null,
-          emergencyContactPhone:
-            typeof input.emergencyContactPhone === 'string'
-              ? input.emergencyContactPhone.trim()
-              : null,
+          contactPhone,
+          emergencyContactName: emergencyName || null,
+          emergencyContactPhone: emergencyPhone,
           guardianTermsAccepted: input.guardianTermsAccepted === true,
           answers: (input.answers ?? null) as object,
         },
         update: {
           status: EventRegistrationStatus.REGISTERED,
-          contactPhone:
-            typeof input.contactPhone === 'string'
-              ? input.contactPhone.trim()
-              : null,
-          emergencyContactName:
-            typeof input.emergencyContactName === 'string'
-              ? input.emergencyContactName.trim()
-              : null,
-          emergencyContactPhone:
-            typeof input.emergencyContactPhone === 'string'
-              ? input.emergencyContactPhone.trim()
-              : null,
+          contactPhone,
+          emergencyContactName: emergencyName || null,
+          emergencyContactPhone: emergencyPhone,
           guardianTermsAccepted: input.guardianTermsAccepted === true,
           answers: (input.answers ?? null) as object,
         },
-      });
-
-      await tx.event.update({
-        where: { id: eventId },
-        data: { currentRegistrations: { increment: 1 } },
       });
 
       return registration;
@@ -247,17 +323,23 @@ export class EventsService {
         throw new NotFoundException('Active registration not found.');
       }
 
-      const updated = await tx.eventRegistration.update({
-        where: { id: existing.id },
+      const cancelled = await tx.eventRegistration.updateMany({
+        where: {
+          id: existing.id,
+          status: EventRegistrationStatus.REGISTERED,
+        },
         data: { status: EventRegistrationStatus.CANCELLED },
       });
+      if (cancelled.count === 0) {
+        throw new NotFoundException('Active registration not found.');
+      }
 
-      await tx.event.update({
-        where: { id: eventId },
+      await tx.event.updateMany({
+        where: { id: eventId, currentRegistrations: { gt: 0 } },
         data: { currentRegistrations: { decrement: 1 } },
       });
 
-      return updated;
+      return tx.eventRegistration.findUnique({ where: { id: existing.id } });
     });
   }
 

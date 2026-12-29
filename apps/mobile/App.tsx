@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -11,9 +11,17 @@ import {
   Poppins_500Medium,
   Poppins_600SemiBold,
 } from '@expo-google-fonts/poppins';
-import { Inter_400Regular } from '@expo-google-fonts/inter';
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+} from '@expo-google-fonts/inter';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from './src/auth/AuthContext';
+import {
+  NavigationShell,
+  type NavRailItem,
+} from './src/components/NavigationShell';
+import { useAdaptiveLayout } from './src/hooks/useAdaptiveLayout';
 import { ActivityScreen } from './src/screens/ActivityScreen';
 import { BeaversJourneyScreen } from './src/screens/BeaversJourneyScreen';
 import { FacilitatorScreen } from './src/screens/FacilitatorScreen';
@@ -31,42 +39,71 @@ import { colors } from './src/theme';
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 
-function StudentTabs() {
+const STUDENT_NAV_ITEMS: NavRailItem[] = [
+  { name: 'Home', label: 'Home', icon: 'home-outline', activeIcon: 'home' },
+  { name: 'Record', label: 'Record', icon: 'camera-outline', activeIcon: 'camera' },
+  { name: 'Activity', label: 'Activity', icon: 'calendar-outline', activeIcon: 'calendar' },
+  { name: 'Ranks', label: 'Ranks', icon: 'trophy-outline', activeIcon: 'trophy' },
+];
+
+function StudentTabs({ navigation }: { navigation: any }) {
+  const layout = useAdaptiveLayout();
+  const [activeTab, setActiveTab] = useState('Home');
+
   return (
-    <Tab.Navigator
-      screenOptions={({ route }) => ({
-        headerShown: false,
-        tabBarActiveTintColor: colors.forestGreen,
-        tabBarInactiveTintColor: colors.midGrey,
-        tabBarStyle: {
-          height: 64,
-          paddingBottom: 8,
-          paddingTop: 6,
-          backgroundColor: colors.white,
-          borderTopColor: colors.border,
-        },
-        tabBarIcon: ({ color, size }) => {
-          const iconMap: Record<string, keyof typeof Ionicons.glyphMap> = {
-            Home: 'home-outline',
-            Record: 'camera-outline',
-            Activity: 'calendar-outline',
-            Ranks: 'trophy-outline',
-          };
-          return (
-            <Ionicons
-              name={iconMap[route.name] ?? 'ellipse-outline'}
-              size={size}
-              color={color}
-            />
-          );
-        },
-      })}
+    <NavigationShell
+      items={STUDENT_NAV_ITEMS}
+      activeRoute={activeTab}
+      onSelectRoute={(routeName) => {
+        setActiveTab(routeName);
+        navigation.navigate('MainTabs', { screen: routeName });
+      }}
+      onOpenProfile={() => navigation.navigate('Profile')}
     >
-      <Tab.Screen name="Home" component={HomeScreen} />
-      <Tab.Screen name="Record" component={RecordScreen} />
-      <Tab.Screen name="Activity" component={ActivityScreen} />
-      <Tab.Screen name="Ranks" component={LeaderboardScreen} />
-    </Tab.Navigator>
+      <Tab.Navigator
+        screenListeners={{
+          state: (e) => {
+            const navState = (e.data as { state?: { index?: number; routes?: Array<{ name: string }> } })?.state;
+            const current = navState?.routes?.[navState.index ?? 0]?.name;
+            if (current) setActiveTab(current);
+          },
+        }}
+        screenOptions={({ route }) => ({
+          headerShown: false,
+          tabBarActiveTintColor: colors.forestGreen,
+          tabBarInactiveTintColor: colors.midSlateGrey,
+          tabBarStyle: layout.isTablet
+            ? { display: 'none' }
+            : {
+                height: 64,
+                paddingBottom: 8,
+                paddingTop: 6,
+                backgroundColor: colors.white,
+                borderTopColor: colors.hairline,
+              },
+          tabBarIcon: ({ color, size }) => {
+            const iconMap: Record<string, keyof typeof Ionicons.glyphMap> = {
+              Home: 'home-outline',
+              Record: 'camera-outline',
+              Activity: 'calendar-outline',
+              Ranks: 'trophy-outline',
+            };
+            return (
+              <Ionicons
+                name={iconMap[route.name] ?? 'ellipse-outline'}
+                size={size}
+                color={color}
+              />
+            );
+          },
+        })}
+      >
+        <Tab.Screen name="Home" component={HomeScreen} />
+        <Tab.Screen name="Record" component={RecordScreen} />
+        <Tab.Screen name="Activity" component={ActivityScreen} />
+        <Tab.Screen name="Ranks" component={LeaderboardScreen} />
+      </Tab.Navigator>
+    </NavigationShell>
   );
 }
 
@@ -97,7 +134,7 @@ function RootNavigator() {
     return <LoginScreen />;
   }
 
-  if (user.role === 'FACILITATOR') {
+  if (user.role === 'FACILITATOR' || user.role === 'PROGRAM_ADMIN' || user.role === 'CONTENT_ADMIN' || user.role === 'TECHNICAL_ADMIN') {
     return <FacilitatorScreen />;
   }
 
@@ -133,7 +170,27 @@ function RootNavigator() {
       <Stack.Screen
         name="Puzzle"
         component={PuzzleScreen}
-        options={{ title: 'Chess Practice', headerTintColor: colors.deepGreen }}
+        options={({ navigation }) => ({
+          title: 'Chess Practice',
+          headerTintColor: colors.deepGreen,
+          headerLeft: () => (
+            <Pressable
+              onPress={() => {
+                setLaunchStarterPuzzle(false);
+                if (navigation.canGoBack()) {
+                  navigation.goBack();
+                } else {
+                  navigation.navigate('MainTabs');
+                }
+              }}
+              style={{ paddingRight: 12, paddingVertical: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Back to Home"
+            >
+              <Ionicons name="arrow-back" size={22} color={colors.deepGreen} />
+            </Pressable>
+          ),
+        })}
       />
       <Stack.Screen
         name="Profile"
@@ -155,6 +212,7 @@ export default function App() {
     Poppins_500Medium,
     Poppins_600SemiBold,
     Inter_400Regular,
+    Inter_500Medium,
   });
 
   if (!fontsLoaded) {

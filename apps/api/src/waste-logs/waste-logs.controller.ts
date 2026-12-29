@@ -8,10 +8,12 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard, type AuthenticatedUser } from '../auth/auth.guard.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
@@ -87,7 +89,14 @@ export class WasteLogsController {
   async review(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
-    @Body() body: { decision?: unknown; status?: unknown; note?: unknown },
+    @Body()
+    body: {
+      decision?: unknown;
+      status?: unknown;
+      note?: unknown;
+      reasonCode?: unknown;
+      reason_code?: unknown;
+    },
   ) {
     return ok(
       await this.wasteLogs.review(
@@ -96,11 +105,30 @@ export class WasteLogsController {
         id,
         body?.decision ?? body?.status,
         body?.note,
+        body?.reasonCode ?? body?.reason_code,
       ),
     );
   }
 
+  @Get('waste-logs/:id/photo')
+  @Roles(Role.STUDENT, Role.FACILITATOR, Role.PROGRAM_ADMIN)
+  async getPhoto(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, mimeType } = await this.wasteLogs.getAuthorizedPhoto(
+      user.id,
+      user.role,
+      id,
+    );
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(buffer);
+  }
+
   @Get('cohorts/:id/waste-totals')
+  @Roles(Role.STUDENT, Role.FACILITATOR, Role.PROGRAM_ADMIN)
   async cohortTotals(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') cohortId: string,

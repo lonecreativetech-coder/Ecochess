@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Modal,
   Pressable,
   StyleSheet,
@@ -12,11 +11,14 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { AVATAR_IDS, BeaverAvatar } from '../components/BeaverAvatar';
 import { PillButton } from '../components/PillButton';
 import { PrivacyNoticeModal } from '../components/PrivacyNoticeModal';
 import { RankBadge } from '../components/RankBadge';
-import { ScreenContainer } from '../components/ScreenContainer';
+import { TwoPane } from '../components/TwoPane';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
+import { useMotionBudget } from '../hooks/useMotionBudget';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface BadgeItem {
@@ -36,6 +38,8 @@ interface GpTx {
 export function ProfileScreen() {
   const { user, consent, refreshProfile, signOut } = useAuth();
   const navigation = useNavigation<any>();
+  const layout = useAdaptiveLayout();
+  const { funLevel } = useMotionBudget();
   const [badges, setBadges] = useState<BadgeItem[]>([]);
   const [gpHistory, setGpHistory] = useState<GpTx[]>([]);
   const [impact, setImpact] = useState({
@@ -49,6 +53,16 @@ export function ProfileScreen() {
   const [deleteOtpSent, setDeleteOtpSent] = useState(false);
   const [deleteCode, setDeleteCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [savingSetting, setSavingSetting] = useState(false);
+  const [settingError, setSettingError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const closeDeleteModal = () => {
+    setShowDelete(false);
+    setDeleteOtpSent(false);
+    setDeleteCode('');
+    setDeleteError(null);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -91,25 +105,33 @@ export function ProfileScreen() {
   if (!user) return null;
 
   const updateSetting = async (patch: Record<string, unknown>) => {
+    setSettingError(null);
+    setSavingSetting(true);
     try {
       await apiRequest('/users/me', { method: 'PATCH', body: patch });
       await refreshProfile();
-    } catch {
-      // ignore
+    } catch (err) {
+      setSettingError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Could not save setting. Please try again.',
+      );
+    } finally {
+      setSavingSetting(false);
     }
   };
 
   const requestDeleteOtp = async () => {
+    setDeleteError(null);
     setBusy(true);
     try {
       await apiRequest('/auth/otp/request', {
         method: 'POST',
-        body: { phone: user.phone },
+        body: { phone: user.phone, purpose: 'DELETE_ACCOUNT' },
       });
       setDeleteOtpSent(true);
     } catch (err) {
-      Alert.alert(
-        'Error',
+      setDeleteError(
         err instanceof ApiClientError ? err.message : 'Could not send OTP.',
       );
     } finally {
@@ -119,20 +141,20 @@ export function ProfileScreen() {
 
   const confirmDeletion = async () => {
     if (deleteCode.trim().length !== 6) {
-      Alert.alert('Code required', 'Enter the 6-digit OTP code.');
+      setDeleteError('Enter the 6-digit OTP code.');
       return;
     }
+    setDeleteError(null);
     setBusy(true);
     try {
       await apiRequest('/users/me', {
         method: 'DELETE',
         body: { code: deleteCode.trim() },
       });
-      setShowDelete(false);
+      closeDeleteModal();
       await signOut();
     } catch (err) {
-      Alert.alert(
-        'Error',
+      setDeleteError(
         err instanceof ApiClientError ? err.message : 'Deletion failed.',
       );
     } finally {
@@ -140,8 +162,8 @@ export function ProfileScreen() {
     }
   };
 
-  return (
-    <ScreenContainer>
+  const leftPane = (
+    <View style={{ gap: spacing.lg }}>
       <View style={styles.headerCard}>
         <BeaverAvatar avatarId={user.avatarId} size={72} />
         <Text style={styles.username}>@{user.username ?? 'student'}</Text>
@@ -190,9 +212,12 @@ export function ProfileScreen() {
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Eco-Beaver Avatar</Text>
         <View style={styles.avatarRow}>
-          {AVATAR_IDS.map((id) => (
+          {AVATAR_IDS.map((id, idx) => (
             <Pressable
               key={id}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: user.avatarId === id }}
+              accessibilityLabel={`Eco-Beaver avatar ${idx + 1}`}
               onPress={() => updateSetting({ avatarId: id })}
               style={[
                 styles.avatarPick,
@@ -219,9 +244,47 @@ export function ProfileScreen() {
           ))}
         </View>
       </View>
+    </View>
+  );
 
+  const rightPane = (
+    <View style={{ gap: spacing.lg }}>
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Settings</Text>
+        {settingError && (
+          <View style={styles.errorBanner} accessibilityRole="alert">
+            <Text style={styles.errorText}>{settingError}</Text>
+          </View>
+        )}
+        <View style={styles.settingRow}>
+          <Text style={styles.settingLabel}>Fun level</Text>
+          <View style={styles.funToggleRow}>
+            {(['playful', 'calm'] as const).map((lvl) => (
+              <Pressable
+                key={lvl}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: funLevel === lvl }}
+                accessibilityLabel={`Fun level: ${lvl === 'playful' ? 'Playful' : 'Calm'}`}
+                disabled={savingSetting}
+                onPress={() => updateSetting({ funLevel: lvl })}
+                style={[
+                  styles.funChip,
+                  funLevel === lvl && styles.funChipActive,
+                  savingSetting && { opacity: 0.6 },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.funChipText,
+                    funLevel === lvl && styles.funChipTextActive,
+                  ]}
+                >
+                  {lvl === 'playful' ? 'Playful' : 'Calm'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
         <View style={styles.settingRow}>
           <Text style={styles.settingLabel}>Auto-protect my streak</Text>
           <Switch
@@ -253,6 +316,39 @@ export function ProfileScreen() {
             onValueChange={(v) => updateSetting({ soundEnabled: v })}
             trackColor={{ true: colors.forestGreen }}
           />
+        </View>
+        <View style={styles.settingRow}>
+          <Text style={styles.settingLabel}>Daily reminder</Text>
+          <View style={styles.funToggleRow}>
+            {(['18:00', '19:00', '20:00', 'off'] as const).map((time) => {
+              const value = time === 'off' ? null : time;
+              const active = (user.reminderTime ?? null) === value;
+              return (
+                <Pressable
+                  key={time}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`Daily reminder ${time === 'off' ? 'off' : `at ${time}`}`}
+                  disabled={savingSetting}
+                  onPress={() => updateSetting({ reminderTime: value })}
+                  style={[
+                    styles.funChip,
+                    active && styles.funChipActive,
+                    savingSetting && { opacity: 0.6 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.funChipText,
+                      active && styles.funChipTextActive,
+                    ]}
+                  >
+                    {time === 'off' ? 'Off' : time}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       </View>
 
@@ -294,6 +390,18 @@ export function ProfileScreen() {
       </View>
 
       <PillButton label="Sign Out" variant="danger" onPress={signOut} />
+      <Pressable
+        onPress={signOut}
+        style={[styles.notYouBtn, { minHeight: layout.minTarget }]}
+      >
+        <Text style={styles.linkText}>Not {user.firstName ?? 'you'}? Switch account</Text>
+      </Pressable>
+    </View>
+  );
+
+  return (
+    <AdaptiveScreen>
+      <TwoPane ratio="50-50" left={leftPane} right={rightPane} />
 
       <PrivacyNoticeModal
         visible={showPrivacy}
@@ -325,7 +433,7 @@ export function ProfileScreen() {
         visible={showDelete}
         transparent
         animationType="slide"
-        onRequestClose={() => setShowDelete(false)}
+        onRequestClose={closeDeleteModal}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
@@ -333,6 +441,11 @@ export function ProfileScreen() {
             <Text style={styles.settingLabel}>
               Your account will enter a 30-day grace period before personal data is permanently anonymized.
             </Text>
+            {deleteError && (
+              <View style={styles.errorBanner} accessibilityRole="alert">
+                <Text style={styles.errorText}>{deleteError}</Text>
+              </View>
+            )}
             {!deleteOtpSent ? (
               <PillButton
                 label="Send Confirmation OTP"
@@ -361,12 +474,13 @@ export function ProfileScreen() {
             <PillButton
               label="Cancel"
               variant="ghost"
-              onPress={() => setShowDelete(false)}
+              disabled={busy}
+              onPress={closeDeleteModal}
             />
           </View>
         </View>
       </Modal>
-    </ScreenContainer>
+    </AdaptiveScreen>
   );
 }
 
@@ -418,11 +532,44 @@ const styles = StyleSheet.create({
   badgeDesc: { ...typeScale.caption, marginTop: 2 },
   settingRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.sm,
     minHeight: 44,
   },
-  settingLabel: { ...typeScale.body, color: colors.charcoal },
+  settingLabel: { ...typeScale.body, color: colors.charcoal, flexShrink: 1 },
+  funToggleRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  funChip: {
+    minHeight: 36,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.offWhite,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  funChipActive: {
+    backgroundColor: colors.lightGreenTint,
+    borderColor: colors.forestGreen,
+  },
+  funChipText: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 13,
+    color: colors.midSlateGrey,
+  },
+  funChipTextActive: {
+    fontFamily: fonts.button,
+    color: colors.deepGreen,
+  },
+  notYouBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   txRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -457,5 +604,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.offWhite,
     textAlign: 'center',
     letterSpacing: 6,
+  },
+  errorBanner: {
+    backgroundColor: colors.dangerLight,
+    borderColor: colors.error,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+  },
+  errorText: {
+    ...typeScale.caption,
+    color: colors.error,
+    fontFamily: fonts.bodyMedium,
   },
 });

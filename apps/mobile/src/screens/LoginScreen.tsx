@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,9 +10,9 @@ import {
 } from 'react-native';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { BeaverAvatar } from '../components/BeaverAvatar';
 import { PillButton } from '../components/PillButton';
-import { ScreenContainer } from '../components/ScreenContainer';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 export function LoginScreen() {
@@ -23,6 +22,7 @@ export function LoginScreen() {
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [countdown, setCountdown] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -30,23 +30,25 @@ export function LoginScreen() {
     return () => clearTimeout(t);
   }, [countdown]);
 
-  const handleRequestOtp = async () => {
-    if (!phone.trim()) {
-      Alert.alert('Phone required', 'Enter your phone number to continue.');
+  const handleRequestOtp = async (overridePhone?: string) => {
+    const targetPhone = (overridePhone ?? phone).trim();
+    if (!targetPhone) {
+      setErrorMsg('Enter your phone number to continue.');
       return;
     }
+    setErrorMsg(null);
     setBusy(true);
     try {
       await apiRequest('/auth/otp/request', {
         method: 'POST',
-        body: { phone: phone.trim() },
+        body: { phone: targetPhone },
       });
       setStep('otp');
       setCountdown(60);
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Could not send OTP.';
-      Alert.alert('Error', msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -54,9 +56,10 @@ export function LoginScreen() {
 
   const handleVerifyOtp = async () => {
     if (code.trim().length !== 6) {
-      Alert.alert('Invalid code', 'Enter the 6-digit code.');
+      setErrorMsg('Enter the 6-digit code.');
       return;
     }
+    setErrorMsg(null);
     setBusy(true);
     try {
       const res = await apiRequest<{
@@ -70,14 +73,14 @@ export function LoginScreen() {
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Verification failed.';
-      Alert.alert('Error', msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <ScreenContainer scroll={false} contentStyle={styles.center}>
+    <AdaptiveScreen scroll={false} contentStyle={styles.center}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.wrap}
@@ -94,6 +97,12 @@ export function LoginScreen() {
             Enter your phone number to sign in or create your account.
           </Text>
 
+          {errorMsg && (
+            <View style={styles.errorBanner} accessibilityRole="alert">
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          )}
+
           {step === 'phone' ? (
             <>
               <Text style={styles.label}>Phone Number</Text>
@@ -108,9 +117,20 @@ export function LoginScreen() {
               />
               <PillButton
                 label="Send OTP Code"
-                onPress={handleRequestOtp}
+                onPress={() => handleRequestOtp()}
                 loading={busy}
               />
+              {__DEV__ && (
+                <PillButton
+                  label="Try Demo Student (08000000001)"
+                  variant="secondary"
+                  disabled={busy}
+                  onPress={() => {
+                    setPhone('08000000001');
+                    handleRequestOtp('08000000001');
+                  }}
+                />
+              )}
             </>
           ) : (
             <>
@@ -135,7 +155,7 @@ export function LoginScreen() {
               <View style={styles.linksRow}>
                 <Pressable
                   disabled={countdown > 0 || busy}
-                  onPress={handleRequestOtp}
+                  onPress={() => handleRequestOtp()}
                   style={styles.linkBtn}
                 >
                   <Text
@@ -161,7 +181,7 @@ export function LoginScreen() {
           )}
         </View>
       </KeyboardAvoidingView>
-    </ScreenContainer>
+    </AdaptiveScreen>
   );
 }
 
@@ -217,6 +237,18 @@ const styles = StyleSheet.create({
     letterSpacing: 8,
     fontSize: 22,
     fontFamily: fonts.heading,
+  },
+  errorBanner: {
+    backgroundColor: colors.dangerLight,
+    borderColor: colors.error,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+  },
+  errorText: {
+    ...typeScale.caption,
+    color: colors.error,
+    fontFamily: fonts.bodyMedium,
   },
   linksRow: {
     flexDirection: 'row',

@@ -8,8 +8,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import {
   AuditAction,
   ConsentType,
@@ -31,7 +31,15 @@ const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_RESUBMISSIONS = 3;
 const DEFAULT_GP_PER_LOG = 20;
 const DEFAULT_EP_BONUS = 10;
+const DEFAULT_MAX_SACHETS = 100;
 const UPLOAD_DIR = join(process.cwd(), 'uploads', 'waste-logs');
+
+const REJECT_REASON_LABELS: Record<string, string> = {
+  PHOTO_UNCLEAR: 'Photo unclear',
+  COUNT_MISMATCH: "Count doesn't match",
+  NOT_SACHETS: 'Not sachets',
+  OTHER: 'Other',
+};
 
 function parseStatus(raw?: string): WasteLogStatus | undefined {
   if (!raw) return undefined;
@@ -48,12 +56,115 @@ function parseStatus(raw?: string): WasteLogStatus | undefined {
   );
 }
 
+function detectImageType(buf: Buffer): 'jpg' | 'png' | null {
+  if (
+    buf.length >= 3 &&
+    buf[0] === 0xff &&
+    buf[1] === 0xd8 &&
+    buf[2] === 0xff
+  ) {
+    return 'jpg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  return null;
+}
+
+/**
+ * Strips EXIF/GPS/XMP/comment segments (APP1..APP15, COM) from JPEG buffers
+ * and ancillary text/EXIF chunks from PNG buffers without altering pixels.
+ */
+function stripImageMetadata(buf: Buffer, ext: 'jpg' | 'png'): Buffer {
+  if (ext === 'jpg') {
+    const out: Buffer[] = [buf.subarray(0, 2)];
+    let offset = 2;
+    while (offset + 1 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        throw new BadRequestException('Invalid JPEG image structure.');
+      }
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+
+      if (marker === 0xd9 || marker === 0xda) {
+        // EOI or SOS (entropy stream follows until EOI)
+        out.push(Buffer.from([0xff, marker]));
+        if (marker === 0xda && offset < buf.length) {
+          out.push(buf.subarray(offset));
+        }
+        return Buffer.concat(out);
+      }
+
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        out.push(Buffer.from([0xff, marker]));
+        continue;
+      }
+
+      if (offset + 1 >= buf.length) {
+        throw new BadRequestException('Truncated JPEG image segment.');
+      }
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) {
+        throw new BadRequestException('Invalid JPEG segment length.');
+      }
+
+      const isMetadataMarker =
+        (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
+      if (!isMetadataMarker) {
+        out.push(Buffer.from([0xff, marker]));
+        out.push(buf.subarray(offset, offset + segLen));
+      }
+      offset += segLen;
+    }
+    return Buffer.concat(out);
+  }
+
+  // PNG: keep signature + all critical/safe chunks, drop eXIf/tEXt/iTXt/zTXt
+  const out: Buffer[] = [buf.subarray(0, 8)];
+  let offset = 8;
+  const STRIPPED_PNG_CHUNKS = new Set(['eXIf', 'tEXt', 'iTXt', 'zTXt']);
+  while (offset + 12 <= buf.length) {
+    const dataLen = buf.readUInt32BE(offset);
+    const totalLen = 12 + dataLen;
+    if (dataLen > 0x7fffffff || offset + totalLen > buf.length) {
+      throw new BadRequestException('Invalid PNG image chunk.');
+    }
+    const chunkType = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    if (!STRIPPED_PNG_CHUNKS.has(chunkType)) {
+      out.push(buf.subarray(offset, offset + totalLen));
+    }
+    offset += totalLen;
+    if (chunkType === 'IEND') break;
+  }
+  return Buffer.concat(out);
+}
+
 @Injectable()
 export class WasteLogsService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(ProgressionService) private readonly progression: ProgressionService,
   ) {}
+
+  private async deleteStoredPhoto(photoRef?: string | null): Promise<void> {
+    if (!photoRef || !photoRef.startsWith('/uploads/waste-logs/')) return;
+    const safeName = basename(photoRef);
+    await unlink(join(UPLOAD_DIR, safeName)).catch(() => {});
+  }
 
   private async savePhoto(file?: UploadedPhoto): Promise<string> {
     if (!file || !file.buffer || file.size === 0) {
@@ -62,18 +173,19 @@ export class WasteLogsService {
     if (file.size > MAX_PHOTO_BYTES) {
       throw new BadRequestException('Photo must be 5 MB or smaller.');
     }
-    let ext: string;
-    if (file.mimetype === 'image/jpeg' || file.mimetype === 'image/jpg') {
-      ext = 'jpg';
-    } else if (file.mimetype === 'image/png') {
-      ext = 'png';
-    } else {
-      throw new BadRequestException('Photo must be a JPEG or PNG image.');
+
+    const ext = detectImageType(file.buffer);
+    if (!ext) {
+      throw new BadRequestException(
+        'Photo must be a valid JPEG or PNG image.',
+      );
     }
+
+    const cleanBuffer = stripImageMetadata(file.buffer, ext);
 
     await mkdir(UPLOAD_DIR, { recursive: true });
     const filename = `${randomUUID()}.${ext}`;
-    await writeFile(join(UPLOAD_DIR, filename), file.buffer);
+    await writeFile(join(UPLOAD_DIR, filename), cleanBuffer);
     return `/uploads/waste-logs/${filename}`;
   }
 
@@ -98,12 +210,28 @@ export class WasteLogsService {
     };
   }
 
+  private async getMaxSachetsPerLog(): Promise<number> {
+    const cfg = await this.prisma.appConfig.findUnique({
+      where: { key: 'ecoscan_max_sachets' },
+    });
+    return typeof cfg?.value === 'number' && cfg.value > 0
+      ? cfg.value
+      : DEFAULT_MAX_SACHETS;
+  }
+
   async submit(userId: string, rawBagCount: unknown, photo?: UploadedPhoto) {
     const bagCount = Number(rawBagCount);
     if (!Number.isInteger(bagCount) || bagCount <= 0) {
       throw new UnprocessableEntityException({
         code: 'INVALID_BAG_COUNT',
         message: 'bagCount must be a positive integer.',
+      });
+    }
+    const maxSachets = await this.getMaxSachetsPerLog();
+    if (bagCount > maxSachets) {
+      throw new UnprocessableEntityException({
+        code: 'EXCEEDS_MAX_SACHETS',
+        message: `Maximum ${maxSachets} sachets per submission.`,
       });
     }
 
@@ -139,29 +267,34 @@ export class WasteLogsService {
 
     const photoRef = await this.savePhoto(photo);
 
-    return this.prisma.$transaction(async (tx) => {
-      const entry = await tx.wasteLogEntry.create({
-        data: {
-          userId,
-          cohortId: user.cohortId!,
-          bagCount,
-          photoRef,
-          status: WasteLogStatus.PENDING,
-        },
-      });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const entry = await tx.wasteLogEntry.create({
+          data: {
+            userId,
+            cohortId: user.cohortId!,
+            bagCount,
+            photoRef,
+            status: WasteLogStatus.PENDING,
+          },
+        });
 
-      await tx.auditLog.create({
-        data: {
-          entityType: 'WasteLogEntry',
-          entityId: entry.id,
-          action: AuditAction.CREATE,
-          actorId: userId,
-          newData: { bagCount, status: WasteLogStatus.PENDING },
-        },
-      });
+        await tx.auditLog.create({
+          data: {
+            entityType: 'WasteLogEntry',
+            entityId: entry.id,
+            action: AuditAction.CREATE,
+            actorId: userId,
+            newData: { bagCount, status: WasteLogStatus.PENDING },
+          },
+        });
 
-      return entry;
-    });
+        return entry;
+      });
+    } catch (err) {
+      await this.deleteStoredPhoto(photoRef);
+      throw err;
+    }
   }
 
   async listMine(userId: string, rawStatus?: string) {
@@ -206,44 +339,74 @@ export class WasteLogsService {
           message: 'bagCount must be a positive integer.',
         });
       }
+      const maxSachets = await this.getMaxSachetsPerLog();
+      if (parsed > maxSachets) {
+        throw new UnprocessableEntityException({
+          code: 'EXCEEDS_MAX_SACHETS',
+          message: `Maximum ${maxSachets} sachets per submission.`,
+        });
+      }
       bagCount = parsed;
     }
 
-    const photoRef = photo ? await this.savePhoto(photo) : entry.photoRef;
+    const newPhotoRef = photo ? await this.savePhoto(photo) : null;
+    const photoRef = newPhotoRef ?? entry.photoRef;
 
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.wasteLogEntry.update({
-        where: { id: entryId },
-        data: {
-          bagCount,
-          photoRef,
-          status: WasteLogStatus.PENDING,
-          reviewNote: null,
-          reviewedById: null,
-          reviewedAt: null,
-          resubmissionCount: { increment: 1 },
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          entityType: 'WasteLogEntry',
-          entityId: entryId,
-          action: AuditAction.STATUS_CHANGE,
-          actorId: userId,
-          previousData: {
-            bagCount: entry.bagCount,
-            status: entry.status,
-          },
-          newData: {
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const res = await tx.wasteLogEntry.updateMany({
+          where: { id: entryId, userId, status: WasteLogStatus.REJECTED },
+          data: {
             bagCount,
+            photoRef,
             status: WasteLogStatus.PENDING,
+            reviewNote: null,
+            reviewedById: null,
+            reviewedAt: null,
+            resubmissionCount: { increment: 1 },
           },
-        },
+        });
+        if (res.count === 0) {
+          throw new ConflictException({
+            code: 'NOT_REJECTED',
+            message: 'Only rejected entries can be resubmitted.',
+          });
+        }
+
+        const refreshed = await tx.wasteLogEntry.findUnique({
+          where: { id: entryId },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            entityType: 'WasteLogEntry',
+            entityId: entryId,
+            action: AuditAction.STATUS_CHANGE,
+            actorId: userId,
+            previousData: {
+              bagCount: entry.bagCount,
+              status: entry.status,
+            },
+            newData: {
+              bagCount,
+              status: WasteLogStatus.PENDING,
+            },
+          },
+        });
+
+        return refreshed!;
       });
 
+      if (newPhotoRef && entry.photoRef !== newPhotoRef) {
+        await this.deleteStoredPhoto(entry.photoRef);
+      }
       return updated;
-    });
+    } catch (err) {
+      if (newPhotoRef) {
+        await this.deleteStoredPhoto(newPhotoRef);
+      }
+      throw err;
+    }
   }
 
   async listQueue(
@@ -311,6 +474,7 @@ export class WasteLogsService {
     entryId: string,
     decisionRaw: unknown,
     noteRaw?: unknown,
+    reasonCodeRaw?: unknown,
   ) {
     const decision =
       typeof decisionRaw === 'string' ? decisionRaw.trim().toUpperCase() : '';
@@ -351,15 +515,31 @@ export class WasteLogsService {
       });
     }
 
-    const reviewNote =
+    let reasonCode: string | null = null;
+    if (typeof reasonCodeRaw === 'string' && reasonCodeRaw.trim().length > 0) {
+      const normalized = reasonCodeRaw.trim().toUpperCase();
+      if (!REJECT_REASON_LABELS[normalized]) {
+        throw new BadRequestException(
+          'reasonCode must be one of: PHOTO_UNCLEAR, COUNT_MISMATCH, NOT_SACHETS, OTHER.',
+        );
+      }
+      reasonCode = normalized;
+    }
+
+    const noteText =
       typeof noteRaw === 'string' && noteRaw.trim().length > 0
         ? noteRaw.trim()
         : null;
+    const reasonLabel = reasonCode ? REJECT_REASON_LABELS[reasonCode] : null;
+    const reviewNote =
+      reasonLabel && noteText
+        ? `${reasonLabel}: ${noteText}`
+        : (reasonLabel ?? noteText);
     const { gpPerLog, epBonus } = await this.getRewardsConfig();
 
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.wasteLogEntry.update({
-        where: { id: entryId },
+      const claim = await tx.wasteLogEntry.updateMany({
+        where: { id: entryId, status: WasteLogStatus.PENDING },
         data: {
           status: decision,
           reviewNote,
@@ -370,6 +550,16 @@ export class WasteLogsService {
             : {}),
         },
       });
+      if (claim.count === 0) {
+        throw new ConflictException({
+          code: 'WASTE_LOG_ALREADY_REVIEWED',
+          message: 'This entry has already been reviewed.',
+        });
+      }
+
+      const updated = await tx.wasteLogEntry.findUnique({
+        where: { id: entryId },
+      });
 
       await tx.auditLog.create({
         data: {
@@ -378,7 +568,7 @@ export class WasteLogsService {
           action: AuditAction.STATUS_CHANGE,
           actorId: reviewerId,
           previousData: { status: entry.status },
-          newData: { status: decision, reviewNote },
+          newData: { status: decision, reasonCode, reviewNote },
         },
       });
 
@@ -392,7 +582,7 @@ export class WasteLogsService {
         });
       }
 
-      return updated;
+      return updated!;
     });
   }
 
@@ -412,6 +602,8 @@ export class WasteLogsService {
       if (!assigned) {
         throw new ForbiddenException();
       }
+    } else if (role !== Role.PROGRAM_ADMIN) {
+      throw new ForbiddenException();
     }
 
     const [agg, rateCfg] = await Promise.all([
@@ -449,5 +641,57 @@ export class WasteLogsService {
       estimatedSachets,
       estimatedPieces,
     };
+  }
+
+  async getAuthorizedPhoto(
+    userId: string,
+    role: string,
+    entryId: string,
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    const entry = await this.prisma.wasteLogEntry.findUnique({
+      where: { id: entryId },
+      select: {
+        id: true,
+        userId: true,
+        cohortId: true,
+        photoRef: true,
+      },
+    });
+    if (!entry || !entry.photoRef || entry.photoRef === 'scrubbed') {
+      throw new NotFoundException('Waste log photo not found.');
+    }
+
+    if (role === Role.STUDENT) {
+      if (entry.userId !== userId) {
+        throw new ForbiddenException();
+      }
+    } else if (role === Role.FACILITATOR) {
+      const assigned = await this.prisma.cohortFacilitator.findUnique({
+        where: {
+          cohortId_userId: { cohortId: entry.cohortId, userId },
+        },
+      });
+      if (!assigned) {
+        throw new ForbiddenException();
+      }
+    } else if (role !== Role.PROGRAM_ADMIN) {
+      throw new ForbiddenException();
+    }
+
+    if (!entry.photoRef.startsWith('/uploads/waste-logs/')) {
+      throw new NotFoundException('Waste log photo not found.');
+    }
+
+    const safeName = basename(entry.photoRef);
+    let buffer: Buffer;
+    try {
+      buffer = await readFile(join(UPLOAD_DIR, safeName));
+    } catch {
+      throw new NotFoundException('Waste log photo file missing.');
+    }
+
+    const ext = detectImageType(buffer);
+    const mimeType = ext === 'png' ? 'image/png' : 'image/jpeg';
+    return { buffer, mimeType };
   }
 }

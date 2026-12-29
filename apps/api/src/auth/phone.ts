@@ -6,10 +6,17 @@ export function normalizePhone(input: unknown): string | null {
   if (/^0\d{10}$/.test(cleaned)) {
     return `+234${cleaned.slice(1)}`;
   }
+  if (/^\+2340\d{10}$/.test(cleaned)) {
+    return `+234${cleaned.slice(5)}`;
+  }
+  if (/^2340\d{10}$/.test(cleaned)) {
+    return `+234${cleaned.slice(4)}`;
+  }
   if (/^234\d{10}$/.test(cleaned)) {
     return `+${cleaned}`;
   }
-  if (/^\+\d{8,15}$/.test(cleaned)) {
+  // Strict E.164: country code must start with 1-9 (reject +0... invalid codes)
+  if (/^\+[1-9]\d{7,14}$/.test(cleaned)) {
     return cleaned;
   }
   return null;

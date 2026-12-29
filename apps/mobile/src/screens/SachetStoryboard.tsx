@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { PillButton } from '../components/PillButton';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
 import { colors, fonts, radii, spacing, typeScale } from '../theme';
 
 type FrameKind =
@@ -14,14 +15,14 @@ type FrameKind =
   | 'queen'
   | 'king';
 
-const FRAMES: Array<{ kind: FrameKind; label: string }> = [
-  { kind: 'sachet', label: 'Pure-water sachet (LDPE 4)' },
-  { kind: 'pawn', label: 'Pawn' },
-  { kind: 'rook', label: 'Rook' },
-  { kind: 'knight', label: 'Knight' },
-  { kind: 'bishop', label: 'Bishop' },
-  { kind: 'queen', label: 'Queen' },
-  { kind: 'king', label: 'King' },
+const FRAMES: Array<{ kind: FrameKind; label: string; shortLabel: string }> = [
+  { kind: 'sachet', label: 'Pure-water sachet (LDPE 4)', shortLabel: 'Sachet' },
+  { kind: 'pawn', label: 'Pawn', shortLabel: 'Pawn' },
+  { kind: 'rook', label: 'Rook', shortLabel: 'Rook' },
+  { kind: 'knight', label: 'Knight', shortLabel: 'Knight' },
+  { kind: 'bishop', label: 'Bishop', shortLabel: 'Bishop' },
+  { kind: 'queen', label: 'Queen', shortLabel: 'Queen' },
+  { kind: 'king', label: 'King', shortLabel: 'King' },
 ];
 
 function PieceVector({
@@ -91,16 +92,21 @@ function PieceVector({
 
 export function SachetStoryboard({ onDone }: { onDone: () => void }) {
   const [frameIndex, setFrameIndex] = useState(0);
+  const [playgroundReady, setPlaygroundReady] = useState(false);
   const current = FRAMES[frameIndex];
   const isFinal = frameIndex === FRAMES.length - 1;
 
   useEffect(() => {
-    if (isFinal) return;
+    if (isFinal) {
+      setPlaygroundReady(true);
+      return;
+    }
+    if (playgroundReady) return;
     const timer = setTimeout(() => {
       setFrameIndex((i) => Math.min(FRAMES.length - 1, i + 1));
     }, 800);
     return () => clearTimeout(timer);
-  }, [frameIndex, isFinal]);
+  }, [frameIndex, isFinal, playgroundReady]);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -156,11 +162,32 @@ export function SachetStoryboard({ onDone }: { onDone: () => void }) {
       </Pressable>
 
       <View style={styles.footer}>
-        {isFinal ? (
+        {playgroundReady ? (
           <>
             <Text style={styles.tagline}>
               Learn chess. Log sachets. Climb the Beaver&apos;s Journey.
             </Text>
+            <View style={styles.playgroundRow}>
+              {FRAMES.map((f, idx) => (
+                <Pressable
+                  key={f.kind}
+                  onPress={() => setFrameIndex(idx)}
+                  style={[
+                    styles.playgroundPill,
+                    frameIndex === idx && styles.playgroundPillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.playgroundText,
+                      frameIndex === idx && styles.playgroundTextActive,
+                    ]}
+                  >
+                    {f.shortLabel}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             <PillButton label="Start Playing" onPress={onDone} />
           </>
         ) : (
@@ -242,5 +269,34 @@ const styles = StyleSheet.create({
   tapHint: {
     ...typeScale.caption,
     textAlign: 'center',
+  },
+  playgroundRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: spacing.xs,
+  },
+  playgroundPill: {
+    minHeight: 40,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playgroundPillActive: {
+    backgroundColor: colors.lightGreenTint,
+    borderColor: colors.forestGreen,
+  },
+  playgroundText: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 13,
+    color: colors.midSlateGrey,
+  },
+  playgroundTextActive: {
+    fontFamily: fonts.button,
+    color: colors.deepGreen,
   },
 });

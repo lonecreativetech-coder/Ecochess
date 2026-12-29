@@ -30,8 +30,9 @@ export class AuthService {
   async verifyOtp(
     phone: string,
     code: string,
+    ip?: string,
   ): Promise<TokenPair & { isNewUser: boolean; role: string }> {
-    await this.otp.verifyCode(phone, code);
+    await this.otp.verifyCode(phone, code, ip, 'LOGIN');
 
     const existing = await this.prisma.user.findUnique({ where: { phone } });
     let user = existing;
@@ -99,61 +100,73 @@ export class AuthService {
 
   async joinCohort(userId: string, rawCode: string): Promise<JoinCohortResult> {
     const normalized = rawCode.trim().toUpperCase();
-    const joinCode = await this.prisma.joinCode.findUnique({
-      where: { code: normalized },
-      include: { cohort: { include: { school: true } } },
-    });
 
-    if (!joinCode || !joinCode.isActive || !joinCode.cohort.isActive) {
-      throw new NotFoundException({
-        code: 'INVALID_JOIN_CODE',
-        message: 'Join code not found or inactive.',
+    return this.prisma.$transaction(async (tx) => {
+      const joinCode = await tx.joinCode.findUnique({
+        where: { code: normalized },
+        include: { cohort: { include: { school: true } } },
       });
-    }
 
-    if (joinCode.expiresAt.getTime() < Date.now()) {
-      throw new GoneException({
-        code: 'JOIN_CODE_EXPIRED',
-        message: 'This join code has expired.',
-      });
-    }
+      if (!joinCode || !joinCode.isActive || !joinCode.cohort.isActive) {
+        throw new NotFoundException({
+          code: 'INVALID_JOIN_CODE',
+          message: 'Join code not found or inactive.',
+        });
+      }
 
-    if (
-      joinCode.maxUses !== null &&
-      joinCode.currentUses >= joinCode.maxUses
-    ) {
-      throw new BadRequestException({
-        code: 'JOIN_CODE_EXHAUSTED',
-        message: 'This join code has reached its maximum uses.',
-      });
-    }
+      if (joinCode.expiresAt.getTime() < Date.now()) {
+        throw new GoneException({
+          code: 'JOIN_CODE_EXPIRED',
+          message: 'This join code has expired.',
+        });
+      }
 
-    await this.prisma.$transaction(async (tx) => {
-      const nextUses = joinCode.currentUses + 1;
-      const shouldDeactivate =
-        joinCode.type === 'SINGLE_USE' ||
-        (joinCode.maxUses !== null && nextUses >= joinCode.maxUses);
+      if (
+        joinCode.maxUses !== null &&
+        joinCode.currentUses >= joinCode.maxUses
+      ) {
+        throw new BadRequestException({
+          code: 'JOIN_CODE_EXHAUSTED',
+          message: 'This join code has reached its maximum uses.',
+        });
+      }
 
-      await tx.joinCode.update({
-        where: { id: joinCode.id },
+      const claimed = await tx.joinCode.updateMany({
+        where: {
+          id: joinCode.id,
+          isActive: true,
+          ...(joinCode.maxUses !== null
+            ? { currentUses: { lt: joinCode.maxUses } }
+            : {}),
+        },
         data: {
-          currentUses: nextUses,
-          ...(shouldDeactivate ? { isActive: false } : {}),
+          currentUses: { increment: 1 },
+          ...(joinCode.type === 'SINGLE_USE' ||
+          (joinCode.maxUses !== null &&
+            joinCode.currentUses + 1 >= joinCode.maxUses)
+            ? { isActive: false }
+            : {}),
         },
       });
+      if (claimed.count === 0) {
+        throw new BadRequestException({
+          code: 'JOIN_CODE_EXHAUSTED',
+          message: 'This join code has reached its maximum uses.',
+        });
+      }
 
       await tx.user.update({
         where: { id: userId },
         data: { cohortId: joinCode.cohortId },
       });
-    });
 
-    return {
-      cohortId: joinCode.cohort.id,
-      cohortName: joinCode.cohort.name,
-      schoolId: joinCode.cohort.school.id,
-      schoolName: joinCode.cohort.school.name,
-    };
+      return {
+        cohortId: joinCode.cohort.id,
+        cohortName: joinCode.cohort.name,
+        schoolId: joinCode.cohort.school.id,
+        schoolName: joinCode.cohort.school.name,
+      };
+    });
   }
 
   async selectCohort(

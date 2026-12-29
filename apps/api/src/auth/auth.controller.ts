@@ -16,7 +16,7 @@ import { Role } from '../generated/prisma/client.js';
 import { AuthGuard, type AuthenticatedUser } from './auth.guard.js';
 import { AuthService, type JoinCohortResult } from './auth.service.js';
 import { CurrentUser } from './current-user.decorator.js';
-import { OtpService } from './otp.service.js';
+import { OtpService, parseOtpPurpose } from './otp.service.js';
 import { normalizePhone } from './phone.js';
 import { Roles } from './roles.decorator.js';
 import { RolesGuard } from './roles.guard.js';
@@ -32,14 +32,15 @@ export class AuthController {
   @Post('otp/request')
   @HttpCode(200)
   async requestOtp(
-    @Body() body: { phone?: unknown },
+    @Body() body: { phone?: unknown; purpose?: unknown },
     @Req() req: Request,
   ): Promise<Envelope<{ expiresInSeconds: number }>> {
     const phone = normalizePhone(body?.phone);
     if (!phone) {
       throw new BadRequestException('Enter a valid phone number.');
     }
-    const result = await this.otp.requestCode(phone, req.ip);
+    const purpose = parseOtpPurpose(body?.purpose);
+    const result = await this.otp.requestCode(phone, req.ip, purpose);
     return ok(result);
   }
 
@@ -47,6 +48,7 @@ export class AuthController {
   @HttpCode(200)
   async verifyOtp(
     @Body() body: { phone?: unknown; code?: unknown },
+    @Req() req: Request,
   ): Promise<Envelope<TokenPair & { isNewUser: boolean; role: string }>> {
     const phone = normalizePhone(body?.phone);
     if (!phone) {
@@ -56,7 +58,7 @@ export class AuthController {
     if (!/^\d{6}$/.test(code)) {
       throw new BadRequestException('Enter the 6-digit code.');
     }
-    const result = await this.auth.verifyOtp(phone, code);
+    const result = await this.auth.verifyOtp(phone, code, req.ip);
     return ok(result);
   }
 

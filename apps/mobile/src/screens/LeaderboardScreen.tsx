@@ -3,9 +3,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { AdaptiveScreen } from '../components/AdaptiveScreen';
 import { BeaverAvatar } from '../components/BeaverAvatar';
-import { ScreenContainer } from '../components/ScreenContainer';
+import { RankBadge } from '../components/RankBadge';
 import { EmptyState, ErrorState, SkeletonCard } from '../components/StateViews';
+import { TwoPane } from '../components/TwoPane';
+import { useAdaptiveLayout } from '../hooks/useAdaptiveLayout';
 import { colors, fonts, radii, shadows, spacing, typeScale } from '../theme';
 
 interface LeaderboardRow {
@@ -20,8 +23,9 @@ interface LeaderboardRow {
 }
 
 export function LeaderboardScreen() {
-  const { user } = useAuth();
+  const { user, config } = useAuth();
   const navigation = useNavigation<any>();
+  const layout = useAdaptiveLayout();
   const [scope, setScope] = useState<'individual' | 'school'>('individual');
   const [period, setPeriod] = useState<'monthly' | 'all_time'>('monthly');
   const [items, setItems] = useState<LeaderboardRow[]>([]);
@@ -58,16 +62,14 @@ export function LeaderboardScreen() {
   }, [load]);
 
   const userInList = items.some((row) => row.entityId === user?.id);
+  const tiers = config?.tierThresholds ?? [];
+  const epLeft =
+    user?.rank?.nextTier
+      ? Math.max(0, user.rank.nextTier.minPoints - user.epLifetime)
+      : 0;
 
-  return (
-    <ScreenContainer
-      refreshing={refreshing}
-      onRefresh={async () => {
-        setRefreshing(true);
-        await load();
-        setRefreshing(false);
-      }}
-    >
+  const leaderboardPane = (
+    <View style={{ gap: spacing.lg }}>
       <View style={styles.headerRow}>
         <Text style={styles.title}>Ranks</Text>
         <Pressable
@@ -230,7 +232,43 @@ export function LeaderboardScreen() {
           </Text>
         </View>
       )}
-    </ScreenContainer>
+    </View>
+  );
+
+  const journeyPane = layout.canTwoPane ? (
+    <View style={styles.listCard}>
+      <Text style={styles.journeyHeading}>Beaver&apos;s Journey</Text>
+      {user?.rank?.nextTier && (
+        <Text style={styles.journeySub}>
+          {epLeft.toLocaleString()} EP to {user.rank.nextTier.name}
+        </Text>
+      )}
+      {tiers.map((t) => {
+        const isCurrent = user?.rank?.tier === t.tier;
+        return (
+          <View
+            key={t.tier}
+            style={[styles.tierRow, isCurrent && styles.tierRowCurrent]}
+          >
+            <RankBadge tier={t.tier} name={t.name} />
+            <Text style={styles.tierMin}>{t.minPoints.toLocaleString()} EP</Text>
+          </View>
+        );
+      })}
+    </View>
+  ) : null;
+
+  return (
+    <AdaptiveScreen
+      refreshing={refreshing}
+      onRefresh={async () => {
+        setRefreshing(true);
+        await load();
+        setRefreshing(false);
+      }}
+    >
+      <TwoPane ratio="56-44" left={leaderboardPane} right={journeyPane} />
+    </AdaptiveScreen>
   );
 }
 
@@ -239,6 +277,33 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+  },
+  journeyHeading: {
+    ...typeScale.cardTitle,
+    color: colors.deepGreen,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.md,
+  },
+  journeySub: {
+    ...typeScale.caption,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
+  },
+  tierRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+  },
+  tierRowCurrent: {
+    backgroundColor: colors.lightGreenTint,
+  },
+  tierMin: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 13,
+    color: colors.midSlateGrey,
   },
   title: { ...typeScale.screenTitle, color: colors.deepGreen },
   tiersBtn: {

@@ -132,7 +132,56 @@ export class FacilitatorService {
     });
   }
 
-  async getEventAttendees(eventId: string) {
+  private async assertEventAccess(
+    userId: string,
+    role: string,
+    eventId: string,
+  ): Promise<string[] | null> {
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      include: { targets: true },
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found.');
+    }
+
+    if (role === Role.PROGRAM_ADMIN) {
+      return null;
+    }
+
+    const assignments = await this.prisma.cohortFacilitator.findMany({
+      where: { userId },
+      include: { cohort: { select: { id: true, schoolId: true } } },
+    });
+    const assignedCohortIds = assignments.map((a) => a.cohort.id);
+    const assignedSchoolIds = new Set(assignments.map((a) => a.cohort.schoolId));
+
+    const hasTargetMatch =
+      assignedCohortIds.length > 0 &&
+      (event.targetAll ||
+        event.targets.some(
+          (t) =>
+            (t.cohortId !== null && assignedCohortIds.includes(t.cohortId)) ||
+            (t.schoolId !== null && assignedSchoolIds.has(t.schoolId)),
+        ));
+
+    if (!hasTargetMatch) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'You are not authorized to access attendees for this event.',
+      });
+    }
+
+    return assignedCohortIds;
+  }
+
+  async getEventAttendees(userId: string, role: string, eventId: string) {
+    const assignedCohortIds = await this.assertEventAccess(
+      userId,
+      role,
+      eventId,
+    );
+
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
       select: { id: true, title: true, date: true, venue: true },
@@ -150,6 +199,9 @@ export class FacilitatorService {
             EventRegistrationStatus.ATTENDED,
           ],
         },
+        ...(assignedCohortIds !== null
+          ? { user: { cohortId: { in: assignedCohortIds } } }
+          : {}),
       },
       include: {
         user: {
@@ -170,6 +222,8 @@ export class FacilitatorService {
   }
 
   async markEventAttendance(
+    userId: string,
+    role: string,
     eventId: string,
     rawRecords: unknown,
   ) {
@@ -178,6 +232,12 @@ export class FacilitatorService {
         'records must be a non-empty array of { userId, status }.',
       );
     }
+
+    const assignedCohortIds = await this.assertEventAccess(
+      userId,
+      role,
+      eventId,
+    );
 
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
@@ -194,15 +254,31 @@ export class FacilitatorService {
         const rec = item as { userId?: unknown; status?: unknown };
         if (typeof rec.userId !== 'string') continue;
 
-        const targetStatus =
-          rec.status === EventRegistrationStatus.REGISTERED
-            ? EventRegistrationStatus.REGISTERED
-            : EventRegistrationStatus.ATTENDED;
+        if (
+          rec.status !== EventRegistrationStatus.REGISTERED &&
+          rec.status !== EventRegistrationStatus.ATTENDED
+        ) {
+          throw new BadRequestException(
+            'status must be REGISTERED or ATTENDED.',
+          );
+        }
+        const targetStatus = rec.status;
 
         const existing = await tx.eventRegistration.findUnique({
           where: { userId_eventId: { userId: rec.userId, eventId } },
+          include: { user: { select: { cohortId: true } } },
         });
         if (!existing) continue;
+        if (
+          assignedCohortIds !== null &&
+          (!existing.user.cohortId ||
+            !assignedCohortIds.includes(existing.user.cohortId))
+        ) {
+          throw new ForbiddenException({
+            code: 'FORBIDDEN',
+            message: 'You cannot mark attendance for students outside your cohorts.',
+          });
+        }
 
         if (existing.status !== targetStatus) {
           await tx.eventRegistration.update({
@@ -215,18 +291,27 @@ export class FacilitatorService {
             targetStatus === EventRegistrationStatus.ATTENDED &&
             (event.epReward > 0 || event.gpReward > 0)
           ) {
-            await this.progression.awardPoints(
-              tx,
-              rec.userId,
-              event.epReward,
-              {
-                countForStreak: false,
-                gpDelta: event.gpReward,
-                gpType: GpTransactionType.EVENT_REWARD,
-                gpDescription: `Attended: ${event.title}`,
-                gpReferenceId: event.id,
+            const alreadyRewarded = await tx.gpTransaction.findFirst({
+              where: {
+                userId: rec.userId,
+                type: GpTransactionType.EVENT_REWARD,
+                referenceId: event.id,
               },
-            );
+            });
+            if (!alreadyRewarded) {
+              await this.progression.awardPoints(
+                tx,
+                rec.userId,
+                event.epReward,
+                {
+                  countForStreak: false,
+                  gpDelta: event.gpReward,
+                  gpType: GpTransactionType.EVENT_REWARD,
+                  gpDescription: `Attended: ${event.title}`,
+                  gpReferenceId: event.id,
+                },
+              );
+            }
           }
         }
       }

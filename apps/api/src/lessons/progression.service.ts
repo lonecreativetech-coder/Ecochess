@@ -1,36 +1,18 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import {
+  watDayKey,
+  watMonthKey,
+  watTwoDaysAgoKey,
+  watYesterdayKey,
+} from '../common/time.js';
+import {
   GpTransactionType,
+  StreakFreezeStatus,
   type Prisma,
 } from '../generated/prisma/client.js';
 import { rankFor, type RankInfo } from '../users/ladder.js';
 
-const WAT_OFFSET_MS = 60 * 60 * 1000;
 const DEFAULT_FREEZE_COST_GP = 50;
-
-function watDayKey(date: Date): string {
-  const wat = new Date(date.getTime() + WAT_OFFSET_MS);
-  return wat.toISOString().slice(0, 10);
-}
-
-function watYesterdayKey(date: Date): string {
-  const watYesterday = new Date(
-    date.getTime() + WAT_OFFSET_MS - 24 * 60 * 60 * 1000,
-  );
-  return watYesterday.toISOString().slice(0, 10);
-}
-
-function watTwoDaysAgoKey(date: Date): string {
-  const wat = new Date(
-    date.getTime() + WAT_OFFSET_MS - 2 * 24 * 60 * 60 * 1000,
-  );
-  return wat.toISOString().slice(0, 10);
-}
-
-function currentMonthKey(date: Date): string {
-  const wat = new Date(date.getTime() + WAT_OFFSET_MS);
-  return wat.toISOString().slice(0, 7);
-}
 
 export interface ProgressionResult {
   epLifetime: number;
@@ -59,21 +41,34 @@ export class ProgressionService {
       gpReferenceId?: string;
     } = {},
   ): Promise<ProgressionResult> {
+    if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+    }
+
     const user = await tx.user.findUnique({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException();
     }
 
     const now = options.now ?? new Date();
-    const monthKey = currentMonthKey(now);
-    const baseMonthly = user.epMonthKey === monthKey ? user.epMonthly : 0;
+    const monthKey = watMonthKey(now);
+    const activeMonthKey = watMonthKey(new Date());
+
+    // Prevent backdated offline syncs from wiping out current-month EP
+    const shouldUpdateMonthly =
+      !user.epMonthKey || monthKey >= user.epMonthKey;
+    const baseMonthly =
+      user.epMonthKey === monthKey ? user.epMonthly : 0;
 
     let streakCount = user.streakCount;
     let streakLastDate = user.streakLastDate;
     let gpDelta = options.gpDelta ?? 0;
     let autoFreezeApplied = false;
 
-    if (options.countForStreak) {
+    const isBackdatedBeforeLatest =
+      streakLastDate !== null && now.getTime() < streakLastDate.getTime();
+
+    if (options.countForStreak && !isBackdatedBeforeLatest) {
       const todayKey = watDayKey(now);
       const lastKey = streakLastDate ? watDayKey(streakLastDate) : null;
 
@@ -87,30 +82,64 @@ export class ProgressionService {
         user.autoProtectStreak &&
         streakCount > 0
       ) {
-        const costCfg = await tx.appConfig.findUnique({
-          where: { key: 'streak_freeze_cost' },
-        });
-        const freezeCost =
-          typeof costCfg?.value === 'number' && costCfg.value > 0
-            ? costCfg.value
-            : DEFAULT_FREEZE_COST_GP;
+        // First consume any pre-purchased AVAILABLE StreakFreeze without charging GP again
+        const availableFreeze =
+          typeof (tx as { streakFreeze?: { findFirst?: unknown } }).streakFreeze
+            ?.findFirst === 'function'
+            ? await tx.streakFreeze.findFirst({
+                where: {
+                  userId,
+                  status: StreakFreezeStatus.AVAILABLE,
+                  expiresAt: { gt: now },
+                },
+                orderBy: { expiresAt: 'asc' },
+              })
+            : null;
 
-        if (user.greenPointBalance + gpDelta >= freezeCost) {
-          gpDelta -= freezeCost;
-          autoFreezeApplied = true;
-          streakCount += 1;
-          streakLastDate = now;
-          await tx.gpTransaction.create({
+        if (availableFreeze) {
+          const consumed = await tx.streakFreeze.updateMany({
+            where: {
+              id: availableFreeze.id,
+              status: StreakFreezeStatus.AVAILABLE,
+            },
             data: {
-              userId,
-              amount: -freezeCost,
-              type: GpTransactionType.STREAK_FREEZE_SPEND,
-              description: 'Auto-applied Streak Freeze',
+              status: StreakFreezeStatus.USED,
+              usedOnDate: now,
             },
           });
-        } else {
-          streakCount = 1;
-          streakLastDate = now;
+          if (consumed.count > 0) {
+            autoFreezeApplied = true;
+            streakCount += 1;
+            streakLastDate = now;
+          }
+        }
+
+        if (!autoFreezeApplied) {
+          const costCfg = await tx.appConfig.findUnique({
+            where: { key: 'streak_freeze_cost' },
+          });
+          const freezeCost =
+            typeof costCfg?.value === 'number' && costCfg.value > 0
+              ? costCfg.value
+              : DEFAULT_FREEZE_COST_GP;
+
+          if (user.greenPointBalance + gpDelta >= freezeCost) {
+            gpDelta -= freezeCost;
+            autoFreezeApplied = true;
+            streakCount += 1;
+            streakLastDate = now;
+            await tx.gpTransaction.create({
+              data: {
+                userId,
+                amount: -freezeCost,
+                type: GpTransactionType.STREAK_FREEZE_SPEND,
+                description: 'Auto-applied Streak Freeze',
+              },
+            });
+          } else {
+            streakCount = 1;
+            streakLastDate = now;
+          }
         }
       } else {
         streakCount = 1;
@@ -140,10 +169,15 @@ export class ProgressionService {
       where: { id: userId },
       data: {
         lifetimeGreenPoints: { increment: epDelta },
-        epMonthly: baseMonthly + epDelta,
-        epMonthKey: monthKey,
+        ...(shouldUpdateMonthly && monthKey >= activeMonthKey
+          ? { epMonthly: baseMonthly + epDelta, epMonthKey: monthKey }
+          : shouldUpdateMonthly
+            ? { epMonthly: baseMonthly + epDelta, epMonthKey: monthKey }
+            : {}),
         greenPointBalance: { increment: gpDelta },
-        ...(options.countForStreak ? { streakCount, streakLastDate } : {}),
+        ...(options.countForStreak && !isBackdatedBeforeLatest
+          ? { streakCount, streakLastDate }
+          : {}),
         ...(autoFreezeApplied ? { lastAutoFreezeDate: now } : {}),
       },
     });

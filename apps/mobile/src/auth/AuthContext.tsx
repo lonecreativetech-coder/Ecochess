@@ -55,6 +55,7 @@ export interface UserProfile {
   hapticsEnabled: boolean;
   reduceMotion: boolean | null;
   soundEnabled: boolean;
+  funLevel?: 'playful' | 'calm';
   role: string;
   cohortId: string | null;
   epLifetime: number;
@@ -78,6 +79,7 @@ export interface AppConfigData {
   streakFreezeMaxHeld: number;
   ecoscanGpPerLog: number;
   ecoscanEpBonus: number;
+  ecoscanMaxSachetsPerLog?: number;
   minActiveStudentsForSchoolBoard: number;
   noticeVersion: string;
 }
@@ -185,6 +187,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setApiAccessToken(null);
     await storeRefreshToken(null);
+    if (Platform.OS === 'web') {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('ecochess_onboarding_draft');
+      }
+    } else {
+      await SecureStore.deleteItemAsync('ecochess_onboarding_draft').catch(() => {});
+    }
     setUser(null);
     setConsent(null);
   }, []);
