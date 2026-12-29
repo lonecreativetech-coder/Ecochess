@@ -145,3 +145,8 @@ vite.config.ts.timestamp-*
 apps/api/src/generated
 apps/api/dist-test
 apps/api/uploads
+
+# Local agent skills and generated media artifacts
+.agents/
+brag-output/
+skills-lock.json
